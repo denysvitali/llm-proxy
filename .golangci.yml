@@ -2,11 +2,22 @@ version: "2"
 
 linters:
   # standard set (errcheck, govet, ineffassign, staticcheck, unused) plus
-  # duplicate-code detection.
+  # duplicate-code and complexity gates.
   enable:
     - dupl
+    - gocognit
+    - nestif
   settings:
     dupl:
       # Strict: flag clones of 50+ tokens, tests included. Extract helpers or
       # table-drive instead of copying.
       threshold: 50
+    gocognit:
+      # Split state machines and long converters into per-case helpers.
+      min-complexity: 40
+    nestif:
+      min-complexity: 8
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [gocognit, nestif]

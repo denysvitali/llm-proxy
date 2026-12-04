@@ -14,7 +14,7 @@ go test ./...                        # all tests
 go test -race ./internal/server -run 'TestHandleMessages' -v   # single test
 go vet ./...
 test -z "$(gofmt -l .)"              # CI enforces gofmt
-golangci-lint run                    # .golangci.yml: standard set + strict dupl; CI builds it from source (Go-version lag)
+golangci-lint run                    # .golangci.yml: standard set + strict dupl, gocognit, nestif; CI builds it from source (Go-version lag)
 ```
 
 Dashboard SPA (`web/`, React 19 + Mantine + Vite):
@@ -43,7 +43,7 @@ Request flow: auth middleware (`llx_` key against `internal/auth` JSON store) �
 - **`internal/server/server.go`** — server assembly and HTTP route registration. `routing.go` owns model routing precedence: qualified `<backend>/<model>` IDs (split at first `/`, so nested upstream slugs work) > explicit `routes` > live backend catalogs > `default_route`. Unroutable → 404. `catalog.go` owns catalog caching and shares one refresh per backend, with stale-while-revalidate (bounded by `catalogMaxStaleness`) and independent waiter cancellation; multi-backend views use `catalogsFor` to look up in parallel; `retry_policy.go` resolves configured retry limits; `request_body.go` preserves native JSON bytes while rewriting the model.
 - **Provider usage** (`grok_usage_cache.go`, `zcode_usage_cache.go`, `minimax_code_usage_cache.go`, `opendesign_usage.go`, `zai_usage.go`, `minimax_token_plan_usage.go`) — provider-specific fetching, freshness, and detached snapshots; API-key plans share the generic `apiKeyUsageCache` (`api_key_usage.go`). ZCode and MiniMax claims invalidate their caches after any in-flight reads finish. HTTP handlers and overview metadata use these same caches.
 - **Fallbacks** (`retry.go`, `fallback_test.go`) — fail over to another backend only when nothing has reached the client yet (transport error, spent retry budget, server-side 5xx); mid-stream breaks surface in-band instead. Transient connect-phase failures (500/502/503/504) are retried in place first; 4xx and 501 are relayed, not retried or failed over. Max 4 backends per request.
-- **Stats** (`stats.go`, `redis_stats.go`) — per backend+model metrics feeding `/stats`, `/api/overview`, Prometheus `/metrics`, and the dashboard's live updates (`update.go`: WebSocket + SSE hub). Optional Redis/Valkey for HA shared stats; falls back to process-local. Redis reads use bounded pipelines; `redis_stats_codec.go` decodes stored fields into the same snapshots used by in-memory aggregation.
+- **`internal/stats/`** — per backend+model metrics feeding `/stats`, `/api/overview`, Prometheus `/metrics`, and the recent request/failure feeds. `stats.Store` owns every storage mode (Prometheus-only, bucketed memory + JSON persistence, Redis/Valkey for HA with process-local fallback); `redis_codec.go` decodes stored fields into the same snapshots used in memory. No HTTP: `internal/server` keeps the per-attempt `tracker`/body `sniffer` (`attempt.go`, `sniff.go`) that hand finished `stats.Attempt`s to the store, the handlers (`stats_api.go`), and the live-update hub (`update.go`: WebSocket + SSE) fed via `stats.Options.Notify`.
 - **`internal/config`** — viper loader; env vars use `LLM_PROXY_` prefix with dots→underscores.
 - **`internal/tracing`** — OTel spans per request and per backend attempt; no-op without `OTEL_*` env.
 
@@ -52,7 +52,7 @@ Tests are table-driven with `httptest` fake upstreams — the translation matrix
 ## CI (`.github/workflows/`)
 
 - `test.yml`: gofmt + `go vet` + `go test -race`; dashboard build, lint, data-flow tests, and committed-asset consistency.
-- `lint.yml`: golangci-lint per `.golangci.yml` (standard linters + strict `dupl`, threshold 50 tokens, tests included; extract shared helpers or table-drive rather than copy-paste), installed from source — release binaries lag the module's Go version.
+- `lint.yml`: golangci-lint per `.golangci.yml` (standard linters + strict `dupl` at 50 tokens incl. tests, `gocognit` ≤ 40 and `nestif` < 8 for non-test code; extract helpers, table-drive, or dispatch per event instead of copy-paste or giant switches), installed from source — release binaries lag the module's Go version.
 - `e2e.yml`: builds the proxy, points real Claude Code and Codex at it, runs against live Venice/OpenRouter/OpenCode when secrets exist; skips gracefully otherwise. The running server reloads the key store every two seconds.
 - `container.yml`: distroless image → `ghcr.io/denysvitali/llm-proxy`.
 
