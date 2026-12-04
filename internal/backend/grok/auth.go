@@ -262,14 +262,9 @@ func (m *Manager) Usage(ctx context.Context, baseURL string) (Usage, error) {
 	account, accountErr := dashboard.Account(ctx, accessToken)
 	if accountErr != nil || account.UserID == "" {
 		if accountErr != nil && !errors.Is(accountErr, context.Canceled) && !errors.Is(accountErr, context.DeadlineExceeded) {
-			m.mu.Lock()
-			token, loadErr := m.Store.Load()
-			m.mu.Unlock()
-			if loadErr == nil && token != nil {
-				if parsed, parseErr := AccountFromToken(token.AccessToken); parseErr == nil && parsed.UserID != "" {
-					account = parsed
-					accountErr = nil
-				}
+			if parsed, ok := m.storedTokenAccount(); ok {
+				account = parsed
+				accountErr = nil
 			}
 		}
 		if accountErr != nil {
@@ -284,6 +279,22 @@ func (m *Manager) Usage(ctx context.Context, baseURL string) (Usage, error) {
 		return Usage{}, err
 	}
 	return Usage{Account: account, Billing: billing}, nil
+}
+
+// storedTokenAccount decodes the account identity from the stored access
+// token, used when the account service is unavailable.
+func (m *Manager) storedTokenAccount() (Account, bool) {
+	m.mu.Lock()
+	token, err := m.Store.Load()
+	m.mu.Unlock()
+	if err != nil || token == nil {
+		return Account{}, false
+	}
+	parsed, err := AccountFromToken(token.AccessToken)
+	if err != nil || parsed.UserID == "" {
+		return Account{}, false
+	}
+	return parsed, true
 }
 
 type Discovery struct {

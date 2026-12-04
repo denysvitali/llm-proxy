@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"runtime"
 	"strings"
 )
 
@@ -215,16 +214,7 @@ func (m *Manager) newPlanBillingRequest(ctx context.Context, path, token string)
 	}
 	req.Header.Set("Authorization", bearerToken(token))
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "ZCode/"+zcodeAppVersion)
-	req.Header.Set("X-ZCode-App-Version", zcodeAppVersion)
-	req.Header.Set("X-Title", "Z Code@electron")
-	req.Header.Set("HTTP-Referer", "https://zcode.z.ai")
-	req.Header.Set("X-Platform", runtime.GOOS+"-"+zcodeArch())
-	req.Header.Set("X-Release-Channel", "production")
-	req.Header.Set("X-Client-Language", zcodeLanguage)
-	req.Header.Set("X-Client-Timezone", zcodeClientTimezone())
-	req.Header.Set("X-Os-Category", zcodeOSCategory())
-	req.Header.Set("X-Os-Version", zcodeOSVersion)
+	setClientHeaders(req.Header)
 	req.Header.Set("X-Device-Mid", m.DeviceMIDForToken(token))
 	return req, nil
 }

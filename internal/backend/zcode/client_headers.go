@@ -1,6 +1,7 @@
 package zcode
 
 import (
+	"net/http"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -36,10 +37,33 @@ func zcodeOSCategory() string {
 	}
 }
 
+func zcodeArch() string {
+	if runtime.GOARCH == "amd64" {
+		return "x64"
+	}
+	return runtime.GOARCH
+}
+
 func zcodeClientTimezone() string {
 	name := time.Now().Location().String()
 	if name == "" || name == "Local" {
 		return "UTC"
 	}
 	return name
+}
+
+// setClientHeaders applies the identity headers the open-source ZCode desktop
+// client sends on every plan-gateway request (model, billing, and claim).
+func setClientHeaders(h http.Header) {
+	h.Set("User-Agent", "ZCode/"+zcodeAppVersion)
+	h.Set("X-ZCode-App-Version", zcodeAppVersion)
+	h.Set("X-Title", "Z Code@electron")
+	h.Set("HTTP-Referer", "https://zcode.z.ai")
+	h.Set("X-Platform", runtime.GOOS+"-"+zcodeArch())
+	h.Set("X-Release-Channel", "production")
+	h.Set("X-Client-Language", zcodeLanguage)
+	h.Set("X-Client-Timezone", zcodeClientTimezone())
+	h.Set("X-Os-Category", zcodeOSCategory())
+	// The client reports the host OS release (Node's os.release()).
+	h.Set("X-Os-Version", zcodeOSVersion)
 }

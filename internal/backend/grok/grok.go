@@ -140,58 +140,9 @@ func normalizeRequest(body []byte) ([]byte, []namespaceTool, string, error) {
 		return nil, nil, "", fmt.Errorf("decode tools: %w", err)
 	}
 
-	changed := false
-	flattened := make([]json.RawMessage, 0, len(tools))
-	var namespaces []namespaceTool
-	for _, raw := range tools {
-		var header struct {
-			Type  string            `json:"type"`
-			Name  string            `json:"name"`
-			Tools []json.RawMessage `json:"tools"`
-		}
-		if err := json.Unmarshal(raw, &header); err != nil {
-			return nil, nil, "", fmt.Errorf("decode tool: %w", err)
-		}
-		if header.Type != "namespace" {
-			flattened = append(flattened, raw)
-			continue
-		}
-		changed = true
-		for _, childRaw := range header.Tools {
-			var child map[string]json.RawMessage
-			if err := json.Unmarshal(childRaw, &child); err != nil {
-				return nil, nil, "", fmt.Errorf("decode namespace child: %w", err)
-			}
-			var childName string
-			if err := json.Unmarshal(child["name"], &childName); err != nil || childName == "" {
-				return nil, nil, "", fmt.Errorf("namespace %q has a child without a valid name", header.Name)
-			}
-			qualified := qualifyToolName(header.Name, childName)
-			child["name"] = json.RawMessage(mustJSON(qualified))
-			encoded, err := json.Marshal(child)
-			if err != nil {
-				return nil, nil, "", err
-			}
-			flattened = append(flattened, encoded)
-			namespaces = append(namespaces, namespaceTool{qualified: qualified, namespace: header.Name, name: childName})
-		}
-	}
-	for i, raw := range flattened {
-		var tool map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &tool); err != nil {
-			return nil, nil, "", fmt.Errorf("decode flattened tool: %w", err)
-		}
-		// Codex adds this flag to web_search. Grok supports web_search itself,
-		// but rejects the OpenAI-only flag as an unknown argument.
-		if _, ok := tool["external_web_access"]; ok {
-			delete(tool, "external_web_access")
-			encoded, err := json.Marshal(tool)
-			if err != nil {
-				return nil, nil, "", err
-			}
-			flattened[i] = encoded
-			changed = true
-		}
+	flattened, namespaces, changed, err := flattenTools(tools)
+	if err != nil {
+		return nil, nil, "", err
 	}
 	if !changed {
 		return body, nil, promptCacheKey, nil
@@ -216,6 +167,74 @@ func normalizeRequest(body []byte) ([]byte, []namespaceTool, string, error) {
 	}
 	encoded, err := json.Marshal(request)
 	return encoded, namespaces, promptCacheKey, err
+}
+
+// flattenTools expands namespace tools into qualified top-level tools and
+// drops OpenAI-only flags Grok rejects. changed reports whether the tool
+// list differs from the input.
+func flattenTools(tools []json.RawMessage) ([]json.RawMessage, []namespaceTool, bool, error) {
+	changed := false
+	flattened := make([]json.RawMessage, 0, len(tools))
+	var namespaces []namespaceTool
+	for _, raw := range tools {
+		var header struct {
+			Type  string            `json:"type"`
+			Name  string            `json:"name"`
+			Tools []json.RawMessage `json:"tools"`
+		}
+		if err := json.Unmarshal(raw, &header); err != nil {
+			return nil, nil, false, fmt.Errorf("decode tool: %w", err)
+		}
+		if header.Type != "namespace" {
+			flattened = append(flattened, raw)
+			continue
+		}
+		changed = true
+		for _, childRaw := range header.Tools {
+			encoded, ns, err := qualifyNamespaceChild(header.Name, childRaw)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			flattened = append(flattened, encoded)
+			namespaces = append(namespaces, ns)
+		}
+	}
+	for i, raw := range flattened {
+		var tool map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &tool); err != nil {
+			return nil, nil, false, fmt.Errorf("decode flattened tool: %w", err)
+		}
+		// Codex adds this flag to web_search. Grok supports web_search itself,
+		// but rejects the OpenAI-only flag as an unknown argument.
+		if _, ok := tool["external_web_access"]; ok {
+			delete(tool, "external_web_access")
+			encoded, err := json.Marshal(tool)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			flattened[i] = encoded
+			changed = true
+		}
+	}
+	return flattened, namespaces, changed, nil
+}
+
+func qualifyNamespaceChild(namespace string, childRaw json.RawMessage) (json.RawMessage, namespaceTool, error) {
+	var child map[string]json.RawMessage
+	if err := json.Unmarshal(childRaw, &child); err != nil {
+		return nil, namespaceTool{}, fmt.Errorf("decode namespace child: %w", err)
+	}
+	var childName string
+	if err := json.Unmarshal(child["name"], &childName); err != nil || childName == "" {
+		return nil, namespaceTool{}, fmt.Errorf("namespace %q has a child without a valid name", namespace)
+	}
+	qualified := qualifyToolName(namespace, childName)
+	child["name"] = json.RawMessage(mustJSON(qualified))
+	encoded, err := json.Marshal(child)
+	if err != nil {
+		return nil, namespaceTool{}, err
+	}
+	return encoded, namespaceTool{qualified: qualified, namespace: namespace, name: childName}, nil
 }
 
 func qualifyToolName(namespace, name string) string {

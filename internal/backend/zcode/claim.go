@@ -96,29 +96,10 @@ func (m *Manager) claimPlan(ctx context.Context, planID, expectedToken string, b
 	if err != nil {
 		return ClaimOutcome{}, schedulerError(reasonCaptchaPreparationFailed, err)
 	}
-	body, err := json.Marshal(map[string]string{"plan_id": planID})
+	req, err := m.claimRequest(ctx, token, planID, captcha)
 	if err != nil {
 		return ClaimOutcome{}, schedulerError(reasonClaimPreparationFailed, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(m.Issuer, "/")+"/api/v1/zcode-plan/billing/claim", bytes.NewReader(body))
-	if err != nil {
-		return ClaimOutcome{}, schedulerError(reasonClaimPreparationFailed, err)
-	}
-	req.Header.Set("Authorization", bearerToken(token))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "ZCode/"+zcodeAppVersion)
-	req.Header.Set("X-ZCode-App-Version", zcodeAppVersion)
-	req.Header.Set("X-Title", "Z Code@electron")
-	req.Header.Set("HTTP-Referer", "https://zcode.z.ai")
-	req.Header.Set("X-Platform", runtime.GOOS+"-"+zcodeArch())
-	req.Header.Set("X-Release-Channel", "production")
-	req.Header.Set("X-Client-Language", zcodeLanguage)
-	req.Header.Set("X-Client-Timezone", zcodeClientTimezone())
-	req.Header.Set("X-Os-Category", zcodeOSCategory())
-	req.Header.Set("X-Os-Version", zcodeOSVersion)
-	req.Header.Set("X-Device-Mid", m.DeviceMIDForToken(token))
-	req.Header.Set(aliyunCaptchaHeader, captcha)
-	req.Header.Set(aliyunCaptchaRegionHeader, aliyunCaptchaRegion)
 
 	m.Store.mu.Lock()
 	defer m.Store.mu.Unlock()
@@ -180,6 +161,24 @@ func (m *Manager) claimPlan(ctx context.Context, planID, expectedToken string, b
 	}, nil
 }
 
+func (m *Manager) claimRequest(ctx context.Context, token, planID, captcha string) (*http.Request, error) {
+	body, err := json.Marshal(map[string]string{"plan_id": planID})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(m.Issuer, "/")+"/api/v1/zcode-plan/billing/claim", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", bearerToken(token))
+	req.Header.Set("Content-Type", "application/json")
+	setClientHeaders(req.Header)
+	req.Header.Set("X-Device-Mid", m.DeviceMIDForToken(token))
+	req.Header.Set(aliyunCaptchaHeader, captcha)
+	req.Header.Set(aliyunCaptchaRegionHeader, aliyunCaptchaRegion)
+	return req, nil
+}
+
 // PreviewPlans lists the offers ZCode's billing preview endpoint advertises
 // for the signed-in account. The gateway rejects the preview with code 3001
 // unless the request carries a UUID-format X-Device-Mid, so the same stable
@@ -190,28 +189,10 @@ func (m *Manager) PreviewPlans(ctx context.Context) ([]PreviewPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	platform := runtime.GOOS + "-" + zcodeArch()
-	previewURL := strings.TrimRight(m.Issuer, "/") +
-		"/api/v1/zcode-plan/billing/preview?app_version=" + url.QueryEscape(zcodeAppVersion) +
-		"&platform=" + url.QueryEscape(platform)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, previewURL, nil)
+	req, err := m.previewRequest(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", bearerToken(token))
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "ZCode/"+zcodeAppVersion)
-	req.Header.Set("X-ZCode-App-Version", zcodeAppVersion)
-	req.Header.Set("X-Title", "Z Code@electron")
-	req.Header.Set("HTTP-Referer", "https://zcode.z.ai")
-	req.Header.Set("X-Platform", platform)
-	req.Header.Set("X-Release-Channel", "production")
-	req.Header.Set("X-Client-Language", zcodeLanguage)
-	req.Header.Set("X-Client-Timezone", zcodeClientTimezone())
-	req.Header.Set("X-Os-Category", zcodeOSCategory())
-	req.Header.Set("X-Os-Version", zcodeOSVersion)
-	req.Header.Set("X-Device-Mid", m.DeviceMIDForToken(token))
-
 	resp, err := m.HTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request ZCode plan preview: %w", err)
@@ -232,13 +213,86 @@ func (m *Manager) PreviewPlans(ctx context.Context) ([]PreviewPlan, error) {
 		return nil, fmt.Errorf("read ZCode plan preview response: %w", err)
 	}
 	diagnostic["outcome"] = "decode_error"
+	upstreamPlans, err := decodePreviewResponse(resp.StatusCode, raw, diagnostic)
+	if err != nil {
+		return nil, err
+	}
+	diagnostic["plan_count"] = len(upstreamPlans)
+	invalidIDs := 0
+	plans := make([]PreviewPlan, 0, len(upstreamPlans))
+	for _, plan := range upstreamPlans {
+		if strings.TrimSpace(plan.PlanID) == "" {
+			invalidIDs++
+			continue
+		}
+		plans = append(plans, plan.preview())
+	}
+	diagnostic["accepted_count"] = len(plans)
+	diagnostic["invalid_id_count"] = invalidIDs
+	diagnostic["outcome"] = "ok"
+	return plans, nil
+}
+
+func (m *Manager) previewRequest(ctx context.Context, token string) (*http.Request, error) {
+	previewURL := strings.TrimRight(m.Issuer, "/") +
+		"/api/v1/zcode-plan/billing/preview?app_version=" + url.QueryEscape(zcodeAppVersion) +
+		"&platform=" + url.QueryEscape(runtime.GOOS+"-"+zcodeArch())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, previewURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", bearerToken(token))
+	req.Header.Set("Accept", "application/json")
+	setClientHeaders(req.Header)
+	req.Header.Set("X-Device-Mid", m.DeviceMIDForToken(token))
+	return req, nil
+}
+
+// upstreamPreviewPlan is one offer as the billing preview endpoint sends it.
+type upstreamPreviewPlan struct {
+	PlanID       string               `json:"plan_id"`
+	Name         string               `json:"name"`
+	Description  string               `json:"description"`
+	Priority     int                  `json:"priority"`
+	StartsAt     int64                `json:"starts_at"`
+	EndsAt       int64                `json:"ends_at"`
+	Entitlements []PreviewEntitlement `json:"entitlements"`
+}
+
+func (plan upstreamPreviewPlan) preview() PreviewPlan {
+	preview := PreviewPlan{
+		PlanID:      plan.PlanID,
+		Name:        plan.Name,
+		Description: plan.Description,
+		Priority:    plan.Priority,
+		StartsAt:    plan.StartsAt,
+		EndsAt:      plan.EndsAt,
+	}
+	for _, entitlement := range plan.Entitlements {
+		if entitlement.EntitlementID == "" {
+			continue
+		}
+		preview.Entitlements = append(preview.Entitlements, entitlement.EntitlementID)
+		preview.EntitlementDetails = append(preview.EntitlementDetails, entitlement)
+		if entitlement.GrantUnits > 0 {
+			preview.GrantUnits = entitlement.GrantUnits
+			preview.UnitType = entitlement.UnitType
+			preview.Period = entitlement.Period
+		}
+	}
+	return preview
+}
+
+// decodePreviewResponse unwraps the preview envelope, recording only fixed
+// classifications in diagnostic.
+func decodePreviewResponse(status int, raw []byte, diagnostic logrus.Fields) ([]upstreamPreviewPlan, error) {
 	var envelope struct {
 		Code any             `json:"code"`
 		Msg  string          `json:"msg"`
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return nil, fmt.Errorf("decode ZCode plan preview response (HTTP %d)", resp.StatusCode)
+		return nil, fmt.Errorf("decode ZCode plan preview response (HTTP %d)", status)
 	}
 	diagnostic["data_state"] = previewJSONState(envelope.Data)
 	var data struct {
@@ -250,70 +304,29 @@ func (m *Manager) PreviewPlans(ctx context.Context) ([]PreviewPlan, error) {
 	}
 	code := numericCode(envelope.Code)
 	diagnostic["envelope_code"] = code
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || code != 0 {
+	if status < 200 || status >= 300 || code != 0 {
 		diagnostic["outcome"] = "rejected"
 		message := strings.TrimSpace(envelope.Msg)
 		if message == "" {
-			message = http.StatusText(resp.StatusCode)
+			message = http.StatusText(status)
 		}
-		return nil, fmt.Errorf("ZCode plan preview failed (code %v, HTTP %d): %s", envelope.Code, resp.StatusCode, message)
+		return nil, fmt.Errorf("ZCode plan preview failed (code %v, HTTP %d): %s", envelope.Code, status, message)
 	}
 	// The official client rejects missing data rather than presenting a failed
 	// or malformed preview as an account with no available offers.
 	if previewJSONState(envelope.Data) != "present" {
 		diagnostic["outcome"] = "missing_data"
-		return nil, fmt.Errorf("ZCode plan preview response missing data (HTTP %d)", resp.StatusCode)
-	}
-	var upstreamPlans []struct {
-		PlanID       string               `json:"plan_id"`
-		Name         string               `json:"name"`
-		Description  string               `json:"description"`
-		Priority     int                  `json:"priority"`
-		StartsAt     int64                `json:"starts_at"`
-		EndsAt       int64                `json:"ends_at"`
-		Entitlements []PreviewEntitlement `json:"entitlements"`
+		return nil, fmt.Errorf("ZCode plan preview response missing data (HTTP %d)", status)
 	}
 	if dataErr != nil {
-		return nil, fmt.Errorf("decode ZCode plan preview response (HTTP %d)", resp.StatusCode)
+		return nil, fmt.Errorf("decode ZCode plan preview response (HTTP %d)", status)
 	}
+	var plans []upstreamPreviewPlan
 	if len(data.Plans) > 0 {
-		if err := json.Unmarshal(data.Plans, &upstreamPlans); err != nil {
-			return nil, fmt.Errorf("decode ZCode plan preview response (HTTP %d)", resp.StatusCode)
+		if err := json.Unmarshal(data.Plans, &plans); err != nil {
+			return nil, fmt.Errorf("decode ZCode plan preview response (HTTP %d)", status)
 		}
 	}
-	diagnostic["plan_count"] = len(upstreamPlans)
-	invalidIDs := 0
-	plans := make([]PreviewPlan, 0, len(upstreamPlans))
-	for _, plan := range upstreamPlans {
-		if strings.TrimSpace(plan.PlanID) == "" {
-			invalidIDs++
-			continue
-		}
-		preview := PreviewPlan{
-			PlanID:      plan.PlanID,
-			Name:        plan.Name,
-			Description: plan.Description,
-			Priority:    plan.Priority,
-			StartsAt:    plan.StartsAt,
-			EndsAt:      plan.EndsAt,
-		}
-		for _, entitlement := range plan.Entitlements {
-			if entitlement.EntitlementID == "" {
-				continue
-			}
-			preview.Entitlements = append(preview.Entitlements, entitlement.EntitlementID)
-			preview.EntitlementDetails = append(preview.EntitlementDetails, entitlement)
-			if entitlement.GrantUnits > 0 {
-				preview.GrantUnits = entitlement.GrantUnits
-				preview.UnitType = entitlement.UnitType
-				preview.Period = entitlement.Period
-			}
-		}
-		plans = append(plans, preview)
-	}
-	diagnostic["accepted_count"] = len(plans)
-	diagnostic["invalid_id_count"] = invalidIDs
-	diagnostic["outcome"] = "ok"
 	return plans, nil
 }
 

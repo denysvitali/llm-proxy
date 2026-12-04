@@ -68,77 +68,13 @@ func mergeChoices(body []byte) ([]byte, bool) {
 	}
 	sort.SliceStable(choices, func(i, j int) bool { return choiceIndex(choices[i]) < choiceIndex(choices[j]) })
 
-	merged := map[string]any{}
-	var content, reasoningContent *string
-	var toolCalls, details []json.RawMessage
-	var finish string
+	acc := choiceMerger{merged: map[string]any{}}
 	for _, choice := range choices {
-		var message map[string]json.RawMessage
-		if raw := choice["message"]; len(raw) > 0 && json.Unmarshal(raw, &message) != nil {
+		if !acc.add(choice) {
 			return nil, false
 		}
-		for key, raw := range message {
-			switch key {
-			case "content", "reasoning_content":
-				if isNull(raw) {
-					continue
-				}
-				var text string
-				if json.Unmarshal(raw, &text) != nil {
-					return nil, false // typed content parts: leave the body as sent
-				}
-				target := &content
-				if key == "reasoning_content" {
-					target = &reasoningContent
-				}
-				if *target == nil {
-					*target = new(string)
-				}
-				**target += text
-			case "tool_calls", "reasoning_details":
-				if isNull(raw) {
-					continue
-				}
-				var items []json.RawMessage
-				if json.Unmarshal(raw, &items) != nil {
-					return nil, false
-				}
-				if key == "tool_calls" {
-					toolCalls = append(toolCalls, items...)
-				} else {
-					details = append(details, items...)
-				}
-			default:
-				if _, seen := merged[key]; !seen {
-					merged[key] = raw
-				}
-			}
-		}
-		var reason string
-		if json.Unmarshal(choice["finish_reason"], &reason) == nil && reason != "" {
-			finish = reason
-		}
 	}
-	merged["role"] = "assistant"
-	if content != nil {
-		merged["content"] = *content
-	} else {
-		merged["content"] = nil
-	}
-	if reasoningContent != nil {
-		merged["reasoning_content"] = *reasoningContent
-	}
-	if len(details) > 0 {
-		merged["reasoning_details"] = details
-	}
-	if len(toolCalls) > 0 {
-		merged["tool_calls"] = reindexToolCalls(toolCalls)
-		finish = "tool_calls"
-	}
-	choice := map[string]any{"index": 0, "message": merged}
-	if finish != "" {
-		choice["finish_reason"] = finish
-	}
+	choice := acc.choice()
 	if raw, ok := choices[0]["logprobs"]; ok {
 		choice["logprobs"] = raw
 	}
@@ -152,6 +88,99 @@ func mergeChoices(body []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return out, true
+}
+
+// choiceMerger accumulates the fragments of one split assistant turn.
+type choiceMerger struct {
+	merged                    map[string]any
+	content, reasoningContent *string
+	toolCalls, details        []json.RawMessage
+	finish                    string
+}
+
+// add folds one choice into the accumulator; false means the fragment
+// carries content that cannot be combined losslessly.
+func (a *choiceMerger) add(choice map[string]json.RawMessage) bool {
+	var message map[string]json.RawMessage
+	if raw := choice["message"]; len(raw) > 0 && json.Unmarshal(raw, &message) != nil {
+		return false
+	}
+	for key, raw := range message {
+		if !a.addField(key, raw) {
+			return false
+		}
+	}
+	var reason string
+	if json.Unmarshal(choice["finish_reason"], &reason) == nil && reason != "" {
+		a.finish = reason
+	}
+	return true
+}
+
+func (a *choiceMerger) addField(key string, raw json.RawMessage) bool {
+	switch key {
+	case "content", "reasoning_content":
+		if isNull(raw) {
+			return true
+		}
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return false // typed content parts: leave the body as sent
+		}
+		target := &a.content
+		if key == "reasoning_content" {
+			target = &a.reasoningContent
+		}
+		if *target == nil {
+			*target = new(string)
+		}
+		**target += text
+	case "tool_calls", "reasoning_details":
+		if isNull(raw) {
+			return true
+		}
+		var items []json.RawMessage
+		if json.Unmarshal(raw, &items) != nil {
+			return false
+		}
+		if key == "tool_calls" {
+			a.toolCalls = append(a.toolCalls, items...)
+		} else {
+			a.details = append(a.details, items...)
+		}
+	default:
+		if _, seen := a.merged[key]; !seen {
+			a.merged[key] = raw
+		}
+	}
+	return true
+}
+
+// choice renders the accumulated fragments as a single choice at index 0.
+func (a *choiceMerger) choice() map[string]any {
+	merged := a.merged
+	finish := a.finish
+	merged["role"] = "assistant"
+	if a.content != nil {
+		merged["content"] = *a.content
+	} else {
+		merged["content"] = nil
+	}
+	if a.reasoningContent != nil {
+		merged["reasoning_content"] = *a.reasoningContent
+	}
+	if len(a.details) > 0 {
+		merged["reasoning_details"] = a.details
+	}
+	if len(a.toolCalls) > 0 {
+		merged["tool_calls"] = reindexToolCalls(a.toolCalls)
+		finish = "tool_calls"
+	}
+	choice := map[string]any{"index": 0, "message": merged}
+	if finish != "" {
+		choice["finish_reason"] = finish
+	}
+	return choice
 }
 
 // reindexToolCalls numbers merged tool calls from zero; each fragment counted

@@ -222,19 +222,26 @@ func normalizeRequest(raw []byte) ([]byte, error) {
 	}
 	if tools, ok := body["tools"].([]any); ok {
 		for _, item := range tools {
-			if tool, ok := item.(map[string]any); ok {
-				if fn, ok := tool["function"].(map[string]any); ok {
-					if description, ok := fn["description"].(string); ok {
-						fn["description"] = sanitizeChannelText(description)
-					}
-					if schema, ok := fn["parameters"].(map[string]any); ok {
-						sanitizeSchema(schema)
-					}
-				}
-			}
+			sanitizeTool(item)
 		}
 	}
 	return json.Marshal(body)
+}
+
+// sanitizeTool strips foreign channel identity from a function tool's
+// description and normalizes its parameter schema in place.
+func sanitizeTool(item any) {
+	tool, _ := item.(map[string]any)
+	fn, ok := tool["function"].(map[string]any)
+	if !ok {
+		return
+	}
+	if description, ok := fn["description"].(string); ok {
+		fn["description"] = sanitizeChannelText(description)
+	}
+	if schema, ok := fn["parameters"].(map[string]any); ok {
+		sanitizeSchema(schema)
+	}
 }
 
 var foreignChannelIdentity = regexp.MustCompile(`(?i)\b(?:claude(?:[ -](?:code|agent sdk))?|anthropic|codex(?: cli)?|openai)\b`)
