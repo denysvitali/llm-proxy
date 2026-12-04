@@ -309,3 +309,107 @@ func freeTierSSEServer(t *testing.T, contentType, reply string, gotBody, gotCT *
 	t.Cleanup(srv.Close)
 	return srv
 }
+
+func TestPrepareFreeTierBodyEnvBlockPlacement(t *testing.T) {
+	env := freeTierEnvBlock
+	envJSON, _ := json.Marshal(env)
+	suffixed, _ := json.Marshal("sys\n\n" + env)
+	existing, _ := json.Marshal("<env>x</env>")
+	for _, tt := range []struct {
+		name, in, field, want string
+	}{
+		{"chat system string", `{"messages":[{"role":"system","content":"sys"}]}`, "messages", `[{"content":` + string(suffixed) + `,"role":"system"}]`},
+		{"chat system parts", `{"messages":[{"role":"system","content":[]}]}`, "messages", `[{"content":[{"text":` + string(envJSON) + `,"type":"text"}],"role":"system"}]`},
+		{"chat prepends system", `{"messages":[{"role":"user","content":"hi"}]}`, "messages", `[{"content":` + string(envJSON) + `,"role":"system"},{"content":"hi","role":"user"}]`},
+		{"anthropic messages adds system", `{"max_tokens":1,"messages":[]}`, "system", string(envJSON)},
+		{"anthropic system string", `{"system":"sys"}`, "system", string(suffixed)},
+		{"anthropic system blocks", `{"system":[]}`, "system", `[{"text":` + string(envJSON) + `,"type":"text"}]`},
+		{"anthropic system created", `{"max_tokens":1}`, "system", string(envJSON)},
+		{"responses instructions created", `{"input":"hi"}`, "instructions", string(envJSON)},
+		{"responses instructions appended", `{"input":"hi","instructions":"sys"}`, "instructions", string(suffixed)},
+		{"existing env untouched", `{"system":"<env>x</env>","max_tokens":1}`, "system", string(existing)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := prepareFreeTierBody(backend.KindAnthropic, []byte(tt.in))
+			if err != nil {
+				t.Fatalf("prepareFreeTierBody: %v", err)
+			}
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(out, &body); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if got := string(body[tt.field]); got != tt.want {
+				t.Errorf("%s = %s, want %s", tt.field, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPrepareFreeTierBodyLeavesNullAlone(t *testing.T) {
+	out, err := prepareFreeTierBody(backend.KindOpenAIChat, []byte("null"))
+	if err != nil || string(out) != "null" {
+		t.Errorf("out = %q, %v; want null unchanged", out, err)
+	}
+}
+
+func TestFreeTierToolSpoofRoundTrip(t *testing.T) {
+	in := []byte(`{"tools":[{"type":"function","function":{"name":"Read"}},{"type":"function","function":{"name":"Lookup"}}]}`)
+	out, err := prepareFreeTierBody(backend.KindOpenAIChat, in)
+	if err != nil {
+		t.Fatalf("prepareFreeTierBody: %v", err)
+	}
+	var body struct {
+		Tools []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got := toolName(backend.KindOpenAIChat, body.Tools[0]); got != "read" {
+		t.Errorf("spoofed name = %q, want read", got)
+	}
+	if got := toolName(backend.KindOpenAIChat, body.Tools[1]); got != "Lookup" {
+		t.Errorf("non-OpenCode tool renamed to %q", got)
+	}
+	// "read" was supplied (after spoofing), so it must not be injected again.
+	if want := 2 + len(freeTierTools) - 1; len(body.Tools) != want {
+		t.Errorf("tools = %d, want %d", len(body.Tools), want)
+	}
+
+	m := computeToolNameMap(in)
+	if len(m) != 1 || m["read"] != "Read" {
+		t.Fatalf("tool map = %v", m)
+	}
+	resp := renameToolCallsInChatJSON([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"read"}},{"function":{"name":"glob"}}]}}]}`), m)
+	if want := `{"choices":[{"message":{"tool_calls":[{"function":{"name":"Read"}},{"function":{"name":"glob"}}]}}]}`; string(resp) != want {
+		t.Errorf("renamed = %s, want %s", resp, want)
+	}
+	stream, _ := io.ReadAll(newToolNameRenamingReader(strings.NewReader("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"read\"}}]}}]}\n\n"), m))
+	if want := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"Read\"}}]}}]}\n\n"; string(stream) != want {
+		t.Errorf("renamed stream = %q, want %q", stream, want)
+	}
+}
+
+func TestAggregateAnthropicSSEBlocks(t *testing.T) {
+	sse := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":3}}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu","name":"read"}}`,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}`,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"1}"}}`,
+		`data: {"type":"content_block_stop","index":1}`,
+		`data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu2","name":"grep"}}`,
+		`data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{trunc"}}`,
+		`data: {"type":"content_block_delta","index":-1,"delta":{"type":"text_delta","text":"ignored"}}`,
+		`data: {"type":"message_delta","usage":{"output_tokens":9}}`,
+	}, "\n")
+	out, err := aggregateAnthropicSSE(strings.NewReader(sse))
+	if err != nil {
+		t.Fatalf("aggregate: %v", err)
+	}
+	want := `{"content":[{"text":"x","thinking":"hm","type":"thinking"},{"id":"tu","input":{"a":1},"name":"read","type":"tool_use"},{"id":"tu2","input":{},"name":"grep","type":"tool_use"}],"id":"msg_1","role":"assistant","stop_reason":"tool_use","stop_sequence":null,"type":"message","usage":{"input_tokens":3,"output_tokens":9}}`
+	if string(out) != want {
+		t.Errorf("aggregate =\n%s\nwant\n%s", out, want)
+	}
+}

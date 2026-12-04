@@ -215,7 +215,7 @@ func (c *Client) Send(ctx context.Context, req *backend.Request) (*backend.Respo
 	}
 
 	// Free tier (no API key): rewrite the body for Zen's gates (force
-	// stream, inject the bash/glob/grep/read tool quartet) and always
+	// stream, inject the OpenCode <env> block and tool signature) and always
 	// negotiate SSE upstream. Non-streaming callers get the stream
 	// aggregated back into a JSON completion below.
 	// The existing anonymous Chat/Messages adapter does not apply to the
