@@ -240,6 +240,7 @@ export interface Overview {
   minimaxUsage?: GrokUsageMetadata
   openDesignUsage?: GrokUsageMetadata
   zaiUsage?: GrokUsageMetadata
+  minimaxTokenPlanUsage?: GrokUsageMetadata
   hasDefault: boolean
   defaultRoute: OverviewRoute
   exampleModel: string
@@ -424,6 +425,19 @@ export interface ZaiUsage {
 export async function fetchZaiUsage(signal?: AbortSignal): Promise<ZaiUsage> {
   const usage = await getJSON<ZaiUsage>('/api/zai/usage', 'GET', signal)
   return { ...usage, windows: usage.windows ?? [] }
+}
+
+export interface MiniMaxTokenPlanUsage {
+  quota?: {
+    five_hour: MiniMaxQuotaWindow
+    weekly: MiniMaxQuotaWindow
+    video?: MiniMaxVideoQuota
+  }
+  fetchedAt: string
+}
+
+export async function fetchMiniMaxTokenPlanUsage(signal?: AbortSignal): Promise<MiniMaxTokenPlanUsage> {
+  return getJSON<MiniMaxTokenPlanUsage>('/api/minimax-token-plan/usage', 'GET', signal)
 }
 
 export interface MiniMaxCheckinResult {

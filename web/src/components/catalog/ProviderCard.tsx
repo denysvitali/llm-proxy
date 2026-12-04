@@ -1,12 +1,13 @@
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Badge, Box, Button, Card, Group, Text, Tooltip } from '@mantine/core'
 import { IconChevronRight } from '@tabler/icons-react'
-import type { GrokUsage, MiniMaxUsage, OpenDesignUsage, OverviewBackend, ZaiUsage } from '../../api'
+import type { GrokUsage, MiniMaxTokenPlanUsage, MiniMaxUsage, OpenDesignUsage, OverviewBackend, ZaiUsage } from '../../api'
 import { fmtInt, plural } from '../../format'
 import UptimeBadge from '../UptimeBadge'
 import { MiniMaxUsageCompact } from '../MiniMaxUsageCard'
 import { OpenDesignUsageCompact } from '../OpenDesignUsageCard'
 import { ZaiUsageCompact } from '../ZaiUsageCard'
+import { MiniMaxTokenPlanUsageCompact } from '../MiniMaxTokenPlanUsageCard'
 import TokenMixBar from '../TokenMixBar'
 import UsageMeter from '../UsageMeter'
 import { periodTypeLabel, usagePercent } from '../usageFormatting'
@@ -30,6 +31,7 @@ export default function ProviderCard({
   minimaxUsageQuery,
   openDesignUsageQuery,
   zaiUsageQuery,
+  minimaxTokenPlanUsageQuery,
   onInspect,
 }: {
   backend: OverviewBackend
@@ -41,6 +43,7 @@ export default function ProviderCard({
   minimaxUsageQuery?: UseQueryResult<MiniMaxUsage, Error>
   openDesignUsageQuery?: UseQueryResult<OpenDesignUsage, Error>
   zaiUsageQuery?: UseQueryResult<ZaiUsage, Error>
+  minimaxTokenPlanUsageQuery?: UseQueryResult<MiniMaxTokenPlanUsage, Error>
   onInspect: () => void
 }) {
   const ready = statsState === 'ready'
@@ -129,7 +132,7 @@ export default function ProviderCard({
           </div>
         )}
 
-        {(grokUsage || minimaxUsageQuery || openDesignUsageQuery || zaiUsageQuery) && (
+        {(grokUsage || minimaxUsageQuery || openDesignUsageQuery || zaiUsageQuery || minimaxTokenPlanUsageQuery) && (
           <div className="catalog-provider-usage">
             {grokUsage && <GrokUsageLine usage={grokUsage} />}
             {minimaxUsageQuery &&
@@ -154,6 +157,14 @@ export default function ProviderCard({
               ) : (
                 <Text size="xs" c="dimmed">
                   {zaiUsageQuery.isPending ? 'Loading Z.ai plan…' : 'Usage unavailable'}
+                </Text>
+              ))}
+            {minimaxTokenPlanUsageQuery &&
+              (minimaxTokenPlanUsageQuery.data ? (
+                <MiniMaxTokenPlanUsageCompact usage={minimaxTokenPlanUsageQuery.data} />
+              ) : (
+                <Text size="xs" c="dimmed">
+                  {minimaxTokenPlanUsageQuery.isPending ? 'Loading MiniMax Token Plan…' : 'Usage unavailable'}
                 </Text>
               ))}
           </div>

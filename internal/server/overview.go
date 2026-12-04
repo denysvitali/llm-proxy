@@ -97,23 +97,24 @@ type overviewRoute struct {
 
 // overviewPage carries everything rendered by the dashboard SPA.
 type overviewPage struct {
-	Name          string            `json:"name"`
-	Version       string            `json:"version"`
-	Listen        string            `json:"listen"`
-	AuthEnabled   bool              `json:"authEnabled"`
-	Backends      []overviewBackend `json:"backends"`
-	Routes        []overviewRoute   `json:"routes"`
-	Stats         []ModelStat       `json:"stats,omitempty"`
-	GrokUsage     usageMetadata     `json:"grokUsage"`
-	ZcodeUsage    usageMetadata     `json:"zcodeUsage"`
-	MiniMaxUsage  usageMetadata     `json:"minimaxUsage"`
-	OpenDesign    usageMetadata     `json:"openDesignUsage"`
-	ZaiUsage      usageMetadata     `json:"zaiUsage"`
-	HasDefault    bool              `json:"hasDefault"`
-	DefaultRoute  overviewRoute     `json:"defaultRoute"`
-	ExampleModel  string            `json:"exampleModel"`
-	ClaudeSnippet string            `json:"claudeSnippet"`
-	CodexSnippet  string            `json:"codexSnippet"`
+	Name                  string            `json:"name"`
+	Version               string            `json:"version"`
+	Listen                string            `json:"listen"`
+	AuthEnabled           bool              `json:"authEnabled"`
+	Backends              []overviewBackend `json:"backends"`
+	Routes                []overviewRoute   `json:"routes"`
+	Stats                 []ModelStat       `json:"stats,omitempty"`
+	GrokUsage             usageMetadata     `json:"grokUsage"`
+	ZcodeUsage            usageMetadata     `json:"zcodeUsage"`
+	MiniMaxUsage          usageMetadata     `json:"minimaxUsage"`
+	OpenDesign            usageMetadata     `json:"openDesignUsage"`
+	ZaiUsage              usageMetadata     `json:"zaiUsage"`
+	MiniMaxTokenPlanUsage usageMetadata     `json:"minimaxTokenPlanUsage"`
+	HasDefault            bool              `json:"hasDefault"`
+	DefaultRoute          overviewRoute     `json:"defaultRoute"`
+	ExampleModel          string            `json:"exampleModel"`
+	ClaudeSnippet         string            `json:"claudeSnippet"`
+	CodexSnippet          string            `json:"codexSnippet"`
 }
 
 // handleOverview serves GET /api/overview: the data backing the dashboard
@@ -173,7 +174,8 @@ func (s *Server) buildOverviewPage(r *http.Request) overviewPage {
 	page.ZcodeUsage = s.zcodeUsageMetadata()
 	page.MiniMaxUsage = s.minimaxUsageMetadata()
 	page.OpenDesign = s.openDesignUsageMetadata()
-	page.ZaiUsage = s.zaiUsageMetadata()
+	page.ZaiUsage = s.zaiUsage.metadata()
+	page.MiniMaxTokenPlanUsage = s.minimaxTokenPlanUsage.metadata()
 	page.ExampleModel = exampleModel(page.Backends)
 
 	for _, name := range s.sortedRoutes() {

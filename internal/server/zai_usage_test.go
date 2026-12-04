@@ -16,7 +16,7 @@ import (
 func TestZaiUsageEndpoint(t *testing.T) {
 	fetches := 0
 	s := newTestServer(t, nil)
-	s.zaiUsage = &zaiUsageCache{fetch: func(context.Context) (zaibackend.Usage, error) {
+	s.zaiUsage = &apiKeyUsageCache[zaibackend.Usage]{fetch: func(context.Context) (zaibackend.Usage, error) {
 		fetches++
 		return zaibackend.Usage{Plan: "GLM Coding Pro", Level: "pro", FetchedAt: time.Now(),
 			Windows: []zaibackend.Window{{Kind: "prompts", DurationSeconds: 18000, UsedPercent: 17}}}, nil
@@ -57,7 +57,7 @@ func TestZaiUsageErrors(t *testing.T) {
 		"upstream":     errors.New("z.ai usage: connection refused"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			s.zaiUsage = &zaiUsageCache{fetch: func(context.Context) (zaibackend.Usage, error) {
+			s.zaiUsage = &apiKeyUsageCache[zaibackend.Usage]{fetch: func(context.Context) (zaibackend.Usage, error) {
 				return zaibackend.Usage{}, fetchErr
 			}}
 			rec := httptest.NewRecorder()

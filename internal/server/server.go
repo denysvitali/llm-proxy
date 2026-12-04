@@ -4,6 +4,8 @@
 package server
 
 import (
+	mtpbackend "github.com/denysvitali/llm-proxy/internal/backend/minimaxtokenplan"
+	zaibackend "github.com/denysvitali/llm-proxy/internal/backend/zai"
 	"net/http"
 
 	"github.com/denysvitali/llm-proxy/internal/auth"
@@ -30,7 +32,9 @@ type Server struct {
 	zcodeUsageCache  *zcodeUsageCache
 	minimaxUsage     *minimaxUsageCache
 	openDesignUsage  *openDesignUsageCache // nil without a usage key
-	zaiUsage         *zaiUsageCache        // nil without a zai API key
+	// API-key plan usage caches; nil when the backend has no API key.
+	zaiUsage              *apiKeyUsageCache[zaibackend.Usage]
+	minimaxTokenPlanUsage *apiKeyUsageCache[mtpbackend.Usage]
 }
 
 // Dependencies names the components required to assemble a Server. Backends
@@ -76,22 +80,23 @@ func NewWithDependencies(deps Dependencies) *Server {
 		log.WithError(err).Warn("stats persistence load failed; starting with empty stats")
 	}
 	return &Server{
-		cfg:              cfg,
-		log:              log,
-		auth:             deps.Auth,
-		backends:         deps.Backends,
-		byName:           byName,
-		updates:          updates,
-		metrics:          metrics,
-		stats:            stats,
-		accounts:         deps.Accounts,
-		accountProviders: deps.Accounts.providers(),
-		catalogs:         newCatalogCache(),
-		grokUsageCache:   newGrokUsageCache(deps.Accounts.Grok, grokUsageBaseURL(cfg.Backends)),
-		zcodeUsageCache:  newZcodeUsageCache(deps.Accounts.ZCode),
-		minimaxUsage:     newMiniMaxUsageCache(deps.Accounts.MiniMaxCode),
-		openDesignUsage:  newOpenDesignUsageCache(cfg.Backends),
-		zaiUsage:         newZaiUsageCache(cfg.Backends),
+		cfg:                   cfg,
+		log:                   log,
+		auth:                  deps.Auth,
+		backends:              deps.Backends,
+		byName:                byName,
+		updates:               updates,
+		metrics:               metrics,
+		stats:                 stats,
+		accounts:              deps.Accounts,
+		accountProviders:      deps.Accounts.providers(),
+		catalogs:              newCatalogCache(),
+		grokUsageCache:        newGrokUsageCache(deps.Accounts.Grok, grokUsageBaseURL(cfg.Backends)),
+		zcodeUsageCache:       newZcodeUsageCache(deps.Accounts.ZCode),
+		minimaxUsage:          newMiniMaxUsageCache(deps.Accounts.MiniMaxCode),
+		openDesignUsage:       newOpenDesignUsageCache(cfg.Backends),
+		zaiUsage:              newZaiUsageCache(cfg.Backends),
+		minimaxTokenPlanUsage: newMiniMaxTokenPlanUsageCache(cfg.Backends),
 	}
 }
 
@@ -117,6 +122,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/updates/sse", s.handleUpdatesSSE)
 	mux.HandleFunc("GET /api/opendesign/usage", s.handleOpenDesignUsage)
 	mux.HandleFunc("GET /api/zai/usage", s.handleZaiUsage)
+	mux.HandleFunc("GET /api/minimax-token-plan/usage", s.handleMiniMaxTokenPlanUsage)
 	for _, provider := range s.accountProviders {
 		provider.registerRoutes(s, mux)
 	}

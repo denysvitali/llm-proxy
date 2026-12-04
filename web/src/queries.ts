@@ -1,6 +1,6 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query'
 import {
-  ApiError, fetchBackendStatsSeries, fetchGrokUsage, fetchMiniMaxUsage, fetchOpenDesignUsage, fetchZaiUsage,
+  ApiError, fetchBackendStatsSeries, fetchGrokUsage, fetchMiniMaxTokenPlanUsage, fetchMiniMaxUsage, fetchOpenDesignUsage, fetchZaiUsage,
   fetchOverview, fetchRequests, fetchStats, fetchStatsSeries,
   fetchUpstreamErrors, fetchZcodeOffers, fetchZcodeQuota,
 } from './api.ts'
@@ -30,6 +30,7 @@ export const queryKeys = {
   minimaxUsage: ['minimax-usage'],
   openDesignUsage: ['opendesign-usage'],
   zaiUsage: ['zai-usage'],
+  minimaxTokenPlanUsage: ['minimax-token-plan-usage'],
 } as const
 
 const usageOptions = { refetchInterval: 60_000, retry: retryTransient(1) }
@@ -109,11 +110,18 @@ export const dashboardQueries = {
     queryFn: ({ signal }) => fetchZaiUsage(signal),
     enabled,
   }),
+  minimaxTokenPlanUsage: (enabled: boolean) => queryOptions({
+    ...usageOptions,
+    queryKey: queryKeys.minimaxTokenPlanUsage,
+    queryFn: ({ signal }) => fetchMiniMaxTokenPlanUsage(signal),
+    enabled,
+  }),
 }
 
 const liveQueryRoots = new Set<string>([
   queryKeys.stats[0], queryKeys.series[0], queryKeys.errors[0], queryKeys.requests[0],
   queryKeys.grokUsage[0], queryKeys.zcodeQuota[0], queryKeys.minimaxUsage[0], queryKeys.openDesignUsage[0], queryKeys.zaiUsage[0],
+  queryKeys.minimaxTokenPlanUsage[0],
 ])
 
 export function refreshLiveQueries(queryClient: QueryClient) {

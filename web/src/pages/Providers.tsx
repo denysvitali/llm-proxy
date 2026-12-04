@@ -39,6 +39,8 @@ export default function ProvidersPage() {
   const openDesignUsage = useQuery(dashboardQueries.openDesignUsage(openDesignEnabled))
   const zaiEnabled = overview.data?.zaiUsage?.configured ?? false
   const zaiUsage = useQuery(dashboardQueries.zaiUsage(zaiEnabled))
+  const minimaxTokenPlanEnabled = overview.data?.minimaxTokenPlanUsage?.configured ?? false
+  const minimaxTokenPlanUsage = useQuery(dashboardQueries.minimaxTokenPlanUsage(minimaxTokenPlanEnabled))
   const palette = useChartPalette()
   const mobile = useMediaQuery('(max-width: 48em)') ?? false
   const [search, setSearch] = useState('')
@@ -231,6 +233,9 @@ export default function ProvidersPage() {
                       backend.name === 'opendesign' && openDesignEnabled ? openDesignUsage : undefined
                     }
                     zaiUsageQuery={backend.name === 'zai' && zaiEnabled ? zaiUsage : undefined}
+                    minimaxTokenPlanUsageQuery={
+                      backend.name === 'minimax-token-plan' && minimaxTokenPlanEnabled ? minimaxTokenPlanUsage : undefined
+                    }
                     onInspect={() => setSelectedName(backend.name)}
                   />
                 ))}
@@ -286,6 +291,9 @@ export default function ProvidersPage() {
                 selected.backend.name === 'opendesign' && openDesignEnabled ? openDesignUsage : undefined
               }
               zaiUsageQuery={selected.backend.name === 'zai' && zaiEnabled ? zaiUsage : undefined}
+              minimaxTokenPlanUsageQuery={
+                selected.backend.name === 'minimax-token-plan' && minimaxTokenPlanEnabled ? minimaxTokenPlanUsage : undefined
+              }
               series={history.data?.series}
               seriesLoading={history.isPending}
               seriesError={history.error?.message}

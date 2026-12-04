@@ -35,6 +35,7 @@ not upstream API keys.
 | `zcode`     | ZCode Start Plan                 | Anthropic Messages                       | Browser sign-in stores a ZCode session; Chat Completions and Responses requests are translated server-side. |
 | `zai`       | [Z.ai GLM Coding Plan](https://docs.z.ai/devpack/overview) | Anthropic Messages, Responses | API-key plan on `api.z.ai/api`; Chat Completions requests are translated server-side. See [Z.ai GLM Coding Plan](#zai-glm-coding-plan). |
 | `minimax-code` | [MiniMax Code](https://agent.minimax.io/docs/cli/quick-start) | Anthropic Messages | Device-code sign-in stores a MiniMax account session; other request shapes are translated server-side. |
+| `minimax-token-plan` | [MiniMax Token Plan / M Plan](https://platform.minimax.io/docs/m-plan/intro) | Anthropic Messages, Chat Completions, Responses | API-key plan on `api.minimax.io`; every client API is served natively. See [MiniMax Token Plan](#minimax-token-plan). |
 | `mimo-token-plan` | [Xiaomi MiMo Token Plan](https://mimo.mi.com/docs/en-US/tokenplan/Token%20Plan/subscription) | Chat Completions, Responses | Uses only MiMo's OpenAI-compatible regional endpoint; Anthropic Messages requests are translated through Chat Completions. |
 | `nous`      | [Nous Portal](https://portal.nousresearch.com/) | Chat Completions (OpenAI-compatible) | Anthropic requests are translated server-side. Models use `vendor/model` slugs (e.g. `nousresearch/hermes-4-70b`). |
 | `cloudflare` | [Cloudflare inference](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/) | Chat Completions, Responses native; Messages translated via Chat | Account-scoped endpoint; static `stealth/union-alpha` catalog. Native wire provider-specific fields pass through unchanged. |
@@ -212,6 +213,34 @@ with its license retained in `internal/backend/minimaxcode/MINIMAX-LICENSE`.
 MiniMax's docs, is limited to Token Plan and MiniMax Code accounts. An account
 without a Token Plan can see the model in the catalog and still have requests
 refused by MiniMax.
+
+### MiniMax Token Plan
+
+The `minimax-token-plan` backend uses a MiniMax plan API key (`sk-cp-…`, from
+[Plan Details](https://platform.minimax.io/console/plan)). MiniMax renamed
+Token Plan to [M Plan](https://platform.minimax.io/docs/m-plan/intro); keys
+from either work. This is separate from the `minimax-code` account session,
+and pay-as-you-go API keys do not draw from plan quota.
+
+```yaml
+backends:
+  - type: minimax-token-plan
+    api_key_env: MINIMAX_API_KEY
+    # base_url: https://api.minimaxi.com   # mainland China accounts
+```
+
+All three client APIs are native: Anthropic Messages go to
+`/anthropic/v1/messages` (MiniMax recommends it for prompt caching), Chat
+Completions to `/v1/chat/completions`, and Responses to `/v1/responses`. The
+catalog comes from `GET /v1/models`, falling back to `MiniMax-M4` and
+`MiniMax-M3.1-Flash` when it cannot be read; use
+`minimax-token-plan/<model>` to pin the backend. `base_url` overrides the
+`https://api.minimax.io` origin.
+
+The dashboard shows the plan's 5-hour and weekly quota (plus video quota when
+the plan includes it) using the same key. `GET /api/minimax-token-plan/usage`
+serves it as JSON, cached for a minute, from MiniMax's documented
+`GET /v1/token_plan/remains`.
 
 ### Codex subscription
 
@@ -1330,7 +1359,7 @@ non-loopback listener; intentional loopback-only operation remains supported.
 | `minimax_code_auth_file`     | `LLM_PROXY_MINIMAX_CODE_AUTH_FILE` | `~/.config/llm-proxy/minimax-code-auth.json` | MiniMax Code session created by device-code sign-in. |
 | `minimax_code_auto_checkin` | `LLM_PROXY_MINIMAX_CODE_AUTO_CHECKIN` | `true` | Automatically claim eligible MiniMax daily rewards at startup and on hourly checks. |
 | —                            | `LLM_PROXY_ZCODE_CAPTCHA_SOLVER_URL` | empty | Optional internal endpoint that returns a fresh one-use ZCode CAPTCHA proof for optional plan claims and rare model-request security challenges. Solver failures are surfaced instead of silently reusing a browser proof. |
-| `backends[].type`            | —                                    | required                 | Registered backend type (`abliteration`, `anyrouter`, `apodex`, `opendesign`, `venice`, `opencode`, `opencode-zen`, `opencode-go`, `grok`, `workbuddy`, `codex`, `zcode`, `minimax-code`, `mimo-token-plan`, `mistral`, `mistral-vibe`, `nous`, `openrouter`, `cloudflare`, `paperinstruments`, `zai`); at most one backend per type. |
+| `backends[].type`            | —                                    | required                 | Registered backend type (`abliteration`, `anyrouter`, `apodex`, `opendesign`, `venice`, `opencode`, `opencode-zen`, `opencode-go`, `grok`, `workbuddy`, `codex`, `zcode`, `minimax-code`, `minimax-token-plan`, `mimo-token-plan`, `mistral`, `mistral-vibe`, `nous`, `openrouter`, `cloudflare`, `paperinstruments`, `zai`); at most one backend per type. |
 | `backends[].base_url`        | —                                    | per-provider default     | Override the upstream endpoint; required for `cloudflare` (account-scoped URL). |
 | `backends[].api_key_env`     | —                                    | —                        | Name of an environment variable holding an ordinary upstream key. Account-backed backends (`grok`, `workbuddy`, `codex`, `zcode`, `minimax-code`) use their web sign-in sessions instead. |
 | `backends[].api_key`         | —                                    | —                        | Literal ordinary upstream key. Account-backed backends use their web sign-in sessions instead. |
@@ -1428,6 +1457,8 @@ Clients present the key either as `Authorization: Bearer llx_...` or as
 | GET    | `/api/zcode/usage`            | Current ZCode plan entitlement metadata |
 | GET    | `/api/zcode/quota`            | ZCode quota buckets and remaining balances |
 | GET    | `/api/zcode/balance`          | Alias of `/api/zcode/quota` |
+| GET    | `/api/zai/usage`              | Z.ai GLM Coding Plan quota windows |
+| GET    | `/api/minimax-token-plan/usage` | MiniMax Token Plan 5-hour, weekly, and video quota |
 | GET    | `/api/updates/ws`             | WebSocket stream of stats-change events for the dashboard |
 | GET    | `/api/updates/sse`             | Server-Sent-Events twin of the WebSocket, for transports that cannot upgrade |
 | GET/POST | `/login`                    | Web-only xAI account sign-in for Grok |

@@ -14,13 +14,14 @@ import {
   Title,
 } from '@mantine/core'
 import type { UseQueryResult } from '@tanstack/react-query'
-import type { GrokUsage, MiniMaxUsage, ModelStat, OpenDesignUsage, OverviewBackend, StatsSeries, ZaiUsage } from '../../api'
+import type { GrokUsage, MiniMaxTokenPlanUsage, MiniMaxUsage, ModelStat, OpenDesignUsage, OverviewBackend, StatsSeries, ZaiUsage } from '../../api'
 import { fmtInt, fmtSec, fmtTps } from '../../format'
 import { healthState } from '../../lib/stats'
 import GrokUsageCompact from '../GrokUsageCompact'
 import MiniMaxUsageCard from '../MiniMaxUsageCard'
 import OpenDesignUsageCard from '../OpenDesignUsageCard'
 import ZaiUsageCard from '../ZaiUsageCard'
+import MiniMaxTokenPlanUsageCard from '../MiniMaxTokenPlanUsageCard'
 import UptimeBadge from '../UptimeBadge'
 import { TimeRangeControl } from '../TimeRangeControl'
 import { HistoryBarChart, HistoryLineChart, historyData, historyFormatters } from '../HistoryCharts'
@@ -87,6 +88,7 @@ export default function ProviderDetail({
   minimaxUsageQuery,
   openDesignUsageQuery,
   zaiUsageQuery,
+  minimaxTokenPlanUsageQuery,
   series,
   seriesLoading,
   seriesError,
@@ -102,6 +104,7 @@ export default function ProviderDetail({
   minimaxUsageQuery?: UseQueryResult<MiniMaxUsage, Error>
   openDesignUsageQuery?: UseQueryResult<OpenDesignUsage, Error>
   zaiUsageQuery?: UseQueryResult<ZaiUsage, Error>
+  minimaxTokenPlanUsageQuery?: UseQueryResult<MiniMaxTokenPlanUsage, Error>
   series?: StatsSeries
   seriesLoading?: boolean
   seriesError?: string
@@ -204,11 +207,12 @@ export default function ProviderDetail({
           </section>
         )}
 
-        {(minimaxUsageQuery || openDesignUsageQuery || zaiUsageQuery || (backend.name === 'grok' && grokUsage)) && (
+        {(minimaxUsageQuery || openDesignUsageQuery || zaiUsageQuery || minimaxTokenPlanUsageQuery || (backend.name === 'grok' && grokUsage)) && (
           <div className="catalog-detail-usage">
             {minimaxUsageQuery && <MiniMaxUsageCard query={minimaxUsageQuery} />}
             {openDesignUsageQuery && <OpenDesignUsageCard query={openDesignUsageQuery} />}
             {zaiUsageQuery && <ZaiUsageCard query={zaiUsageQuery} />}
+            {minimaxTokenPlanUsageQuery && <MiniMaxTokenPlanUsageCard query={minimaxTokenPlanUsageQuery} />}
             {backend.name === 'grok' && grokUsage && <GrokUsageCompact usage={grokUsage} />}
           </div>
         )}

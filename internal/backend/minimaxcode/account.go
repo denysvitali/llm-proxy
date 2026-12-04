@@ -149,24 +149,33 @@ func (m *Manager) Account(ctx context.Context) (*AccountUsage, error) {
 		}
 		return usage, nil
 	}
+	usage.Quota = QuotaFromRemains(body)
+	if usage.Quota != nil {
+		usage.QuotaState = "available"
+	}
+	return usage, nil
+}
+
+// QuotaFromRemains projects a Token Plan "remains" payload (shared by the
+// MiniMax Code account gateway and the API-key token_plan/remains endpoint)
+// into quota windows. It returns nil when no model quota is reported.
+func QuotaFromRemains(body map[string]any) *AccountQuota {
+	var quota *AccountQuota
 	remains, _ := body["model_remains"].([]any)
 	for _, value := range remains {
 		item := object(value)
 		if item == nil {
 			continue
 		}
-		if usage.Quota == nil {
-			usage.Quota = &AccountQuota{FiveHour: quotaWindow(item, "current_interval", "end_time"), Weekly: quotaWindow(item, "current_weekly", "weekly_end_time")}
+		if quota == nil {
+			quota = &AccountQuota{FiveHour: quotaWindow(item, "current_interval", "end_time"), Weekly: quotaWindow(item, "current_weekly", "weekly_end_time")}
 		}
 		total := number(item["current_interval_total_count"])
 		if strings.Contains(strings.ToLower(nonempty(item["model_name"])), "video") && total != nil && *total > 0 {
-			usage.Quota.Video = &VideoQuota{RemainingCount: nonnegative(number(item["current_interval_usage_count"])), TotalCount: nonnegative(total), ResetAtMS: positive(number(item["end_time"])), Unlimited: isNumber(item["current_interval_status"], 3)}
+			quota.Video = &VideoQuota{RemainingCount: nonnegative(number(item["current_interval_usage_count"])), TotalCount: nonnegative(total), ResetAtMS: positive(number(item["end_time"])), Unlimited: isNumber(item["current_interval_status"], 3)}
 		}
 	}
-	if usage.Quota != nil {
-		usage.QuotaState = "available"
-	}
-	return usage, nil
+	return quota
 }
 
 func projectMembership(usage *AccountUsage, body map[string]any) {

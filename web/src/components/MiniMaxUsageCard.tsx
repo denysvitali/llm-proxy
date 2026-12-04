@@ -113,7 +113,7 @@ export function MiniMaxUsageCompact({ usage }: { usage: MiniMaxUsage }) {
   </Box>
 }
 
-function QuotaWindow({ label, quota }: { label: string; quota?: MiniMaxQuotaWindow }) {
+export function QuotaWindow({ label, quota }: { label: string; quota?: MiniMaxQuotaWindow }) {
   const value = quota?.remaining_percent
   const percent = value != null && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null
   const color = percent === null || percent > 30 ? 'teal' : percent > 10 ? 'yellow' : 'red'
@@ -128,7 +128,7 @@ function QuotaWindow({ label, quota }: { label: string; quota?: MiniMaxQuotaWind
   </Box>
 }
 
-function VideoQuota({ quota }: { quota: MiniMaxVideoQuota }) {
+export function VideoQuota({ quota }: { quota: MiniMaxVideoQuota }) {
   const remaining = quota.remaining_count != null && Number.isFinite(quota.remaining_count) && quota.remaining_count >= 0 ? quota.remaining_count : null
   const total = quota.total_count != null && Number.isFinite(quota.total_count) && quota.total_count >= 0 ? quota.total_count : null
   const reset = dateLabel(quota.reset_at_ms)
