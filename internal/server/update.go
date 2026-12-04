@@ -12,8 +12,6 @@ import (
 
 const updateWriteTimeout = 5 * time.Second
 
-var statsUpdatedEvent = []byte(`{"type":"stats-updated"}`)
-
 // hubState is the updateHub lifecycle.
 //
 //	state      event        next state  effect

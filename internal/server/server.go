@@ -11,6 +11,7 @@ import (
 	"github.com/denysvitali/llm-proxy/internal/auth"
 	"github.com/denysvitali/llm-proxy/internal/backend"
 	"github.com/denysvitali/llm-proxy/internal/config"
+	"github.com/denysvitali/llm-proxy/internal/stats"
 	"github.com/sirupsen/logrus"
 )
 
@@ -24,7 +25,7 @@ type Server struct {
 	byName           map[string]backend.Backend
 	updates          *updateHub
 	metrics          *Metrics
-	stats            *Stats
+	stats            *stats.Store
 	accounts         AccountProviders
 	accountProviders map[string]*accountProvider
 	catalogs         catalogCache
@@ -70,15 +71,7 @@ func NewWithDependencies(deps Dependencies) *Server {
 	metrics := newMetrics()
 	metrics.reg.MustRegister(newAccountSchedulerCollector(deps.Accounts))
 	updates := newUpdateHub()
-	stats := newStats(metrics.reg, cfg.Stats)
-	stats.updates = updates
-	if stats.redisInitErr != nil {
-		log.WithError(stats.redisInitErr).Warn("shared stats initialization failed; using process-local stats")
-	} else if stats.redis != nil {
-		stats.redis.startUpdates(updates.notify)
-	} else if err := stats.load(cfg.Stats.PersistFile); err != nil {
-		log.WithError(err).Warn("stats persistence load failed; starting with empty stats")
-	}
+	store := stats.New(stats.Options{Config: cfg.Stats, Registry: metrics.reg, Log: log, Notify: updates.notify})
 	return &Server{
 		cfg:                   cfg,
 		log:                   log,
@@ -87,7 +80,7 @@ func NewWithDependencies(deps Dependencies) *Server {
 		byName:                byName,
 		updates:               updates,
 		metrics:               metrics,
-		stats:                 stats,
+		stats:                 store,
 		accounts:              deps.Accounts,
 		accountProviders:      deps.Accounts.providers(),
 		catalogs:              newCatalogCache(),

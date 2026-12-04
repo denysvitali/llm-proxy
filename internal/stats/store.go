@@ -1,28 +1,28 @@
-package server
+// Package stats records per-backend, per-model upstream traffic for the
+// proxy's dashboard, JSON summaries, and Prometheus metrics. It owns every
+// storage adapter (process-local Prometheus, bucketed memory with optional
+// JSON persistence, and shared Redis/Valkey) and the recent request and
+// failure feeds. It knows nothing about HTTP: callers hand it finished
+// observations and read summaries back.
+package stats
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/json"
-	"fmt"
 	"math"
 	"strconv"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/denysvitali/llm-proxy/internal/config"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sirupsen/logrus"
 )
 
-// Stats records per-backend, per-model traffic so the proxy can answer the
+// Store records per-backend, per-model traffic so the proxy can answer the
 // OpenRouter-style questions — is this model up, how fast, how often do its
 // tool calls fail — from either Prometheus (/metrics) or the JSON summary
-// (/stats) and dashboard.
-//
-// All collectors register on the shared proxy registry owned by Metrics.
-type Stats struct {
+// (/stats) and dashboard. Safe for concurrent use.
+type Store struct {
 	requests *prometheus.CounterVec   // {backend,model,status}
 	ttft     *prometheus.HistogramVec // {backend,model}: send -> first upstream byte
 	e2e      *prometheus.HistogramVec // {backend,model}: send -> response fully delivered
@@ -32,7 +32,8 @@ type Stats struct {
 	errs     *prometheus.CounterVec   // {backend,model}: errored tool results seen in inbound requests
 	statuses *prometheus.CounterVec   // {backend,model,status}: non-2xx upstream replies, status label = code or "error"
 
-	updates *updateHub
+	// notify receives every live-update payload (see Options.Notify).
+	notify func(event []byte)
 
 	mu     sync.RWMutex // protects models
 	models map[string]*modelStats
@@ -54,7 +55,46 @@ type Stats struct {
 	redisInitErr error
 }
 
-// statsStorageMode is where dashboard stats live. It is fixed by newStats
+// Options configures New.
+type Options struct {
+	// Config selects the storage mode, retention, and persistence.
+	Config config.StatsConfig
+	// Registry receives the per-model Prometheus collectors. Required.
+	Registry prometheus.Registerer
+	// Log reports degraded startup (shared storage or persistence failing);
+	// nil uses the logrus standard logger.
+	Log logrus.FieldLogger
+	// Notify receives pre-encoded JSON live-update events: one per recorded
+	// attempt or rejection, a generic "stats-updated" for tool errors, and —
+	// in shared mode — the events published by other replicas. It must not
+	// block. nil discards them.
+	Notify func(event []byte)
+}
+
+// New builds a Store and brings its storage online: in shared mode it
+// subscribes to other replicas' updates, in file mode it restores the
+// persisted snapshot. Storage failures degrade to process-local stats and
+// are logged rather than returned, so the proxy always starts.
+func New(opts Options) *Store {
+	log := opts.Log
+	if log == nil {
+		log = logrus.StandardLogger()
+	}
+	st := newStore(opts.Registry, opts.Config, opts.Notify)
+	switch st.storageMode() {
+	case storageSharedFailed:
+		log.WithError(st.redisInitErr).Warn("shared stats initialization failed; using process-local stats")
+	case storageShared:
+		st.redis.startUpdates(st.notify)
+	case storageMetricsOnly, storageFile:
+		if err := st.load(st.cfg.PersistFile); err != nil {
+			log.WithError(err).Warn("stats persistence load failed; starting with empty stats")
+		}
+	}
+	return st
+}
+
+// statsStorageMode is where dashboard stats live. It is fixed by newStore
 // from configuration (a configured Redis URL clears PersistFile, so JSON
 // persistence and Redis never coexist); the only runtime edge is Close
 // shutting the Redis client, which leaves the mode unchanged.
@@ -92,7 +132,7 @@ func (m statsStorageMode) String() string {
 
 // storageMode derives the storage mode. The sticky init error takes
 // precedence over the client, matching the activity readers' check order.
-func (st *Stats) storageMode() statsStorageMode {
+func (st *Store) storageMode() statsStorageMode {
 	switch {
 	case st.redisInitErr != nil:
 		return storageSharedFailed
@@ -112,20 +152,26 @@ const (
 	tokenCacheWrit = "cache_write"
 )
 
-// statusError labels requests that never reached an upstream HTTP response.
-const statusError = "error"
+// StatusError is the status of an attempt that never reached an upstream
+// HTTP response (dial error, timeout, cancellation).
+const StatusError = "error"
 
-// statusRejected marks a request the proxy refused before any upstream
-// dispatch; it appears in the inspection and failure feeds only.
-const statusRejected = "rejected"
+// StatusRejected is the status of a request the proxy refused before any
+// upstream dispatch; it appears in the inspection and failure feeds only.
+const StatusRejected = "rejected"
 
-func newStats(reg *prometheus.Registry, cfg config.StatsConfig) *Stats {
+// newStore builds the Store without touching storage state (no persisted
+// snapshot load, no Redis subscription); New layers startup on top.
+func newStore(reg prometheus.Registerer, cfg config.StatsConfig, notify func([]byte)) *Store {
 	if cfg.RedisURL != "" {
 		// Redis is the shared source of truth. Keeping a local JSON writer active
 		// would make the file a competing, incomplete history in an HA rollout.
 		cfg.PersistFile = ""
 	}
-	st := &Stats{
+	if notify == nil {
+		notify = func([]byte) {}
+	}
+	st := &Store{
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "llm_proxy_model_requests_total",
 			Help: "Upstream model requests, by backend, model, and upstream HTTP status ('error' for transport failures).",
@@ -161,9 +207,9 @@ func newStats(reg *prometheus.Registry, cfg config.StatsConfig) *Stats {
 			Name: "llm_proxy_model_upstream_status_total",
 			Help: "Non-2xx upstream replies by HTTP status; 'error' labels transport failures without an upstream status.",
 		}, []string{"backend", "model", "status"}),
-		models:  make(map[string]*modelStats),
-		cfg:     cfg,
-		updates: newUpdateHub(),
+		models: make(map[string]*modelStats),
+		cfg:    cfg,
+		notify: notify,
 	}
 	if cfg.RedisURL != "" {
 		st.redis, st.redisInitErr = newRedisStats(cfg.RedisURL, cfg.RedisKeyPrefix)
@@ -173,196 +219,6 @@ func newStats(reg *prometheus.Registry, cfg config.StatsConfig) *Stats {
 		st.startPersist()
 	}
 	return st
-}
-
-// attemptPhase is the lifecycle of one tracked upstream attempt.
-//
-//	state             event             next state
-//	attemptPending    noteFirstByte     attemptFirstByte (TTFT stamped once)
-//	attemptPending    done              attemptDone      (recorded once)
-//	attemptFirstByte  noteFirstByte     attemptFirstByte (no-op)
-//	attemptFirstByte  done              attemptDone      (recorded once)
-//	attemptDone       done              attemptDone      (no-op)
-//	attemptDone       noteFirstByte     attemptDone      (stamp has no effect)
-//
-// The first-byte edge is an atomic CAS on firstAt so concurrent body readers
-// stay lock-free; the done edge runs on the owning goroutine.
-type attemptPhase uint8
-
-const (
-	attemptPending attemptPhase = iota
-	attemptFirstByte
-	attemptDone
-)
-
-func (p attemptPhase) String() string {
-	switch p {
-	case attemptPending:
-		return "pending"
-	case attemptFirstByte:
-		return "first-byte"
-	case attemptDone:
-		return "done"
-	}
-	return "attemptPhase(" + strconv.Itoa(int(p)) + ")"
-}
-
-// tracker accumulates one upstream request's observations until done().
-type tracker struct {
-	st       *Stats
-	labels   []string // backend, model
-	start    time.Time
-	firstAt  atomic.Int64 // unix nanos of first upstream byte, 0 = none yet
-	status   string
-	errMsg   string // bounded summary of the upstream failure when status != 2xx
-	bodyFail bool   // a 2xx reply turned out to carry an error object
-	rep      usageReport
-	finished bool // attemptDone latch; see phase
-	request  InspectedRequest
-	shapes   ShapeTrace
-}
-
-// phase derives the attempt's lifecycle state from the done latch and the
-// atomic first-byte stamp.
-func (t *tracker) phase() attemptPhase {
-	if t.finished {
-		return attemptDone
-	}
-	if t.firstAt.Load() != 0 {
-		return attemptFirstByte
-	}
-	return attemptPending
-}
-
-// succeeded reports the attempt outcome: an upstream 2xx whose body was not
-// an error object. statusError (no upstream response) never succeeds.
-func (t *tracker) succeeded() bool {
-	return !t.bodyFail && strings.HasPrefix(t.status, "2")
-}
-
-// markBodyFailure flags an HTTP-success reply whose body is an error object
-// (fronting gateways and quota-limited providers answer that way). The
-// exchange still failed — the client gets an error — so stats must not count
-// it as a success.
-func (t *tracker) markBodyFailure() {
-	t.bodyFail = true
-}
-
-// track starts recording a dispatched upstream request.
-func (st *Stats) track(backendName, model string) *tracker {
-	return &tracker{
-		st:     st,
-		labels: []string{backendName, model},
-		start:  time.Now(),
-		status: statusError,
-	}
-}
-
-// noteUpstreamError records why a non-2xx upstream reply (or transport
-// failure) happened. The message is trimmed to an upstream error summary so
-// the dashboard can show the provider's own words.
-func (t *tracker) noteUpstreamError(body []byte) {
-	t.errMsg = truncateMessage(upstreamErrorSummary(body))
-}
-
-// noteTransportError records a failure that never produced an upstream HTTP
-// response (dial error, timeout, context cancellation mid-dispatch).
-func (t *tracker) noteTransportError(err error) {
-	if err == nil {
-		return
-	}
-	t.errMsg = truncateMessage(fmt.Sprintf("%v", err))
-}
-
-// noteFirstByte is the pending → first-byte transition: it stamps the TTFT
-// moment and is effective only for the first byte (lock-free CAS).
-func (t *tracker) noteFirstByte() {
-	t.firstAt.CompareAndSwap(0, time.Now().UnixNano())
-}
-
-// setUpstreamStatus records the upstream HTTP status as the outcome.
-func (t *tracker) setUpstreamStatus(status int) {
-	if status != 0 {
-		t.status = strconv.Itoa(status)
-	}
-}
-
-// done freezes the observations once, so every storage adapter sees the same
-// completion timestamp, outcome, usage, and latency values.
-func (t *tracker) done() {
-	if t.phase() == attemptDone {
-		return
-	}
-	t.finished = true
-	t.finishShapes()
-	a := completedAttempt{
-		at: time.Now(), backend: t.labels[0], model: t.labels[1],
-		status: t.status, success: t.succeeded(),
-		message: t.errMsg, usage: t.rep, request: t.request,
-	}
-	// Latency describes generation: an error body (a 429 answered in a
-	// millisecond) has a first byte too, but recording it would drag TTFT and
-	// e2e toward zero for exactly the backends that are failing.
-	if first := t.firstAt.Load(); first != 0 && a.success {
-		a.ttft = time.Unix(0, first).Sub(t.start).Seconds()
-		a.e2e = a.at.Sub(t.start).Seconds()
-		// Exclude prompt processing and queueing from the generation window.
-		if window := a.at.Sub(time.Unix(0, first)).Seconds(); t.rep.output > 0 && window > 0.05 {
-			a.throughput = float64(t.rep.output) / window
-		}
-	}
-	t.st.recordAttempt(a)
-}
-
-// recordInboundToolErrors attributes errored tool results carried by an
-// inbound request body to the resolved backend/model. This is what makes the
-// tool-call error rate meaningful: the error surfaces one turn after the
-// tool call itself. Only blocks in the LAST message are counted: agent loops
-// replay the full history each turn, so earlier messages are re-sends whose
-// errors were already counted on the turn they first appeared. Counting the
-// whole body would multiply one real error by the number of subsequent turns
-// (3 errors replayed over 10 turns → a "3000%" error rate).
-func (st *Stats) recordInboundToolErrors(body []byte, backendName, model string) {
-	if n := countErroredToolResults(body, true); n > 0 {
-		st.recordToolErrors(backendName, model, int64(n))
-	}
-}
-
-// countErroredToolResults counts Anthropic tool_result blocks flagged
-// is_error in an inbound request body. Only Anthropic-shaped requests carry
-// an explicit error flag; OpenAI tool results are plain content. With
-// lastMessageOnly, only the final message is scanned — inbound agent-loop
-// requests replay prior turns, so scanning everything would recount errors
-// that already surfaced.
-func countErroredToolResults(body []byte, lastMessageOnly bool) int {
-	var probe struct {
-		Messages []struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
-	}
-	if json.Unmarshal(body, &probe) != nil {
-		return 0
-	}
-	messages := probe.Messages
-	if lastMessageOnly && len(messages) > 0 {
-		messages = messages[len(messages)-1:]
-	}
-	n := 0
-	for _, msg := range messages {
-		var blocks []struct {
-			Type    string `json:"type"`
-			IsError bool   `json:"is_error"`
-		}
-		if json.Unmarshal(msg.Content, &blocks) != nil {
-			continue // string content carries no tool results
-		}
-		for _, b := range blocks {
-			if b.Type == "tool_result" && b.IsError {
-				n++
-			}
-		}
-	}
-	return n
 }
 
 // UpstreamErrorEvent is one recent upstream failure for the dashboard's error
@@ -406,14 +262,7 @@ func (req InspectedRequest) withoutShapes() InspectedRequest {
 // maxRecentErrors caps each recent failure or inspection feed.
 const maxRecentErrors = 50
 
-func (st *Stats) inspect(tr *tracker, proxyID, kind string) {
-	tr.request = InspectedRequest{
-		ID: rand.Text(), ProxyRequestID: proxyID,
-		Backend: tr.labels[0], Model: tr.labels[1], Kind: kind,
-	}
-}
-
-func (st *Stats) recordRequest(req InspectedRequest) {
+func (st *Store) recordRequest(req InspectedRequest) {
 	if req.ID == "" {
 		return
 	}
@@ -425,14 +274,15 @@ func (st *Stats) recordRequest(req InspectedRequest) {
 	}
 }
 
-// RecentRequests returns a copy of the newest-first inspected request ring.
-func (st *Stats) RecentRequests() []InspectedRequest {
+// localRequests returns a copy of the newest-first inspected request ring.
+func (st *Store) localRequests() []InspectedRequest {
 	st.recentMu.Lock()
 	defer st.recentMu.Unlock()
 	return newestFirst(st.inspected)
 }
 
-func (st *Stats) Request(id string) (InspectedRequest, bool) {
+// localRequest finds one request in the process-local inspection ring.
+func (st *Store) localRequest(id string) (InspectedRequest, bool) {
 	st.recentMu.Lock()
 	defer st.recentMu.Unlock()
 	for i := len(st.inspected) - 1; i >= 0; i-- {
@@ -443,8 +293,8 @@ func (st *Stats) Request(id string) (InspectedRequest, bool) {
 	return InspectedRequest{}, false
 }
 
-// RecentUpstreamErrors returns a copy of the newest-first recent failure ring.
-func (st *Stats) RecentUpstreamErrors() []UpstreamErrorEvent {
+// localUpstreamErrors returns a copy of the newest-first recent failure ring.
+func (st *Store) localUpstreamErrors() []UpstreamErrorEvent {
 	st.recentMu.Lock()
 	defer st.recentMu.Unlock()
 	return newestFirst(st.recent)
@@ -484,6 +334,16 @@ type bucket struct {
 	ToolCalls         uint64            `json:"tool_calls"`
 	ToolErrors        uint64            `json:"tool_errors"`
 	StatusCodes       map[string]uint64 `json:"status_codes,omitempty"` // non-2xx replies by HTTP status
+}
+
+// newBucket returns an empty window with zeroed histograms.
+func newBucket(win int64) *bucket {
+	return &bucket{
+		WindowStart:       time.Unix(win*300, 0).UTC(),
+		TTFTBuckets:       make([]uint64, len(ttftEdges)),
+		E2EBuckets:        make([]uint64, len(e2eEdges)),
+		ThroughputBuckets: make([]uint64, len(tpsEdges)),
+	}
 }
 
 // modelStats holds the cumulative counters and 5-minute bucket ring for one
@@ -535,9 +395,10 @@ func histIndex(edges []float64, v float64) int {
 	return len(edges) - 1
 }
 
-// recordToolErrors attributes errored tool results to the current bucket of
-// the given backend/model (the turn in which the error surfaces).
-func (st *Stats) recordToolErrors(backend, model string, n int64) {
+// RecordToolErrors attributes n errored tool results to the current bucket
+// of the given backend/model (the turn in which the error surfaces).
+// Non-positive n is ignored.
+func (st *Store) RecordToolErrors(backend, model string, n int64) {
 	if n <= 0 {
 		return
 	}
@@ -556,10 +417,10 @@ func (st *Stats) recordToolErrors(backend, model string, n int64) {
 		_ = st.redis.recordToolErrors(ctx, backend, model, n, now, st.cfg.RetentionDays)
 		cancel()
 	}
-	st.updates.notify(statsUpdatedEvent)
+	st.notify(updatedEvent)
 }
 
-func (st *Stats) modelFor(key string) *modelStats {
+func (st *Store) modelFor(key string) *modelStats {
 	st.mu.RLock()
 	ms, ok := st.models[key]
 	st.mu.RUnlock()
@@ -579,13 +440,7 @@ func (st *Stats) modelFor(key string) *modelStats {
 func (ms *modelStats) bucketForLocked(win int64) *bucket {
 	b, ok := ms.buckets[win]
 	if !ok {
-		b = &bucket{
-			WindowStart:       time.Unix(win*300, 0).UTC(),
-			TTFTBuckets:       make([]uint64, len(ttftEdges)),
-			E2EBuckets:        make([]uint64, len(e2eEdges)),
-			ThroughputBuckets: make([]uint64, len(tpsEdges)),
-			StatusCodes:       map[string]uint64{},
-		}
+		b = newBucket(win)
 		ms.buckets[win] = b
 	}
 	if b.StatusCodes == nil { // snapshots from older versions may lack the map
@@ -595,7 +450,7 @@ func (ms *modelStats) bucketForLocked(win int64) *bucket {
 }
 
 // evictLocked must be called with ms.mu held. Lifetime counters survive eviction.
-func (st *Stats) evictLocked(ms *modelStats, now time.Time) {
+func (st *Store) evictLocked(ms *modelStats, now time.Time) {
 	if st.cfg.RetentionDays <= 0 {
 		return
 	}

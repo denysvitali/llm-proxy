@@ -1,7 +1,8 @@
-package server
+package stats
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -19,43 +20,66 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func activityStats(t *testing.T, mini *miniredis.Miniredis, prefix string) *Stats {
+func activityStats(t *testing.T, mini *miniredis.Miniredis, prefix string) *Store {
 	t.Helper()
-	st := newStats(prometheus.NewRegistry(), config.StatsConfig{
+	st := newStore(prometheus.NewRegistry(), config.StatsConfig{
 		RedisURL: "redis://" + mini.Addr(), RedisKeyPrefix: prefix,
-	})
+	}, nil)
 	t.Cleanup(func() { _ = st.Close() })
 	return st
 }
 
-func recordActivity(st *Stats, at time.Time, success bool) InspectedRequest {
-	tr := st.track("provider", "model")
-	st.inspect(tr, "proxy-request", "chat")
+func recordActivity(st *Store, at time.Time, success bool) InspectedRequest {
+	req := InspectedRequest{
+		ID: rand.Text(), ProxyRequestID: "proxy-request", Backend: "provider", Model: "model", Kind: "chat",
+	}
 	status, message := "200", ""
 	if !success {
 		status, message = "503", "provider unavailable"
 	}
-	st.recordAttempt(completedAttempt{
-		at: at, backend: "provider", model: "model", status: status,
-		success: success, message: message, request: tr.request,
+	st.RecordAttempt(Attempt{
+		At: at, Backend: "provider", Model: "model", Status: status,
+		Success: success, Message: message, Request: req,
 	})
-	tr.request.At, tr.request.Status, tr.request.Error = at, status, message
-	return tr.request
+	req.At, req.Status, req.Error = at, status, message
+	return req
 }
 
-func activityResponse(st *Stats, path, id string, ctx context.Context) *httptest.ResponseRecorder {
-	s := &Server{stats: st}
-	r := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
-	r.SetPathValue("id", id)
+// activityResponse mirrors the server's thin activity handlers (feeds as
+// {key: items}, 404 for an unknown request, 503 when shared history fails)
+// so these tests can assert the payloads clients actually receive.
+func activityResponse(st *Store, path, id string, ctx context.Context) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
+	var (
+		payload any
+		err     error
+	)
 	switch path {
 	case "/api/stats/errors":
-		s.handleStatsErrors(w, r)
+		var events []UpstreamErrorEvent
+		events, err = st.RecentUpstreamErrors(ctx)
+		payload = map[string]any{"errors": events}
 	case "/api/requests":
-		s.handleRequests(w, r)
+		var requests []InspectedRequest
+		requests, err = st.RecentRequests(ctx)
+		payload = map[string]any{"requests": requests}
 	default:
-		s.handleRequest(w, r)
+		var (
+			req InspectedRequest
+			ok  bool
+		)
+		req, ok, err = st.Request(ctx, id)
+		payload = req
+		if err == nil && !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return w
+		}
 	}
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return w
+	}
+	_ = json.NewEncoder(w).Encode(payload)
 	return w
 }
 
@@ -77,7 +101,7 @@ func TestRedisActivityAPIsSharedAndTimestampOrdered(t *testing.T) {
 		}
 		return requests[i].At.After(requests[j].At)
 	})
-	for _, reader := range []*Stats{second, first, second} {
+	for _, reader := range []*Store{second, first, second} {
 		w := activityResponse(reader, "/api/requests", "", context.Background())
 		var list struct {
 			Requests []InspectedRequest `json:"requests"`
@@ -113,7 +137,7 @@ func TestRedisActivityRetentionPreservesFailureDetails(t *testing.T) {
 	for i := range maxRecentErrors + 10 {
 		recordActivity(second, at.Add(time.Duration(i+1)*time.Second), true)
 	}
-	feed, err := second.recentRequests(context.Background())
+	feed, err := second.RecentRequests(context.Background())
 	if err != nil || len(feed) != maxRecentErrors {
 		t.Fatalf("bounded requests: len=%d err=%v", len(feed), err)
 	}
@@ -122,7 +146,7 @@ func TestRedisActivityRetentionPreservesFailureDetails(t *testing.T) {
 			t.Fatal("success churn did not evict the old request from the request feed")
 		}
 	}
-	detail, ok, err := second.request(context.Background(), failure.ID)
+	detail, ok, err := second.Request(context.Background(), failure.ID)
 	if err != nil || !ok || !reflect.DeepEqual(detail, failure) {
 		t.Fatalf("retained failure detail: %+v ok=%v err=%v", detail, ok, err)
 	}
@@ -132,7 +156,7 @@ func TestRedisActivityRetentionPreservesFailureDetails(t *testing.T) {
 	}
 	// A late commit for an older completion cannot displace newer failures.
 	late := recordActivity(second, at.Add(-time.Second), false)
-	events, err := second.recentUpstreamErrors(context.Background())
+	events, err := second.RecentUpstreamErrors(context.Background())
 	if err != nil || len(events) != maxRecentErrors {
 		t.Fatalf("bounded failures: len=%d err=%v", len(events), err)
 	}
@@ -158,7 +182,7 @@ func TestRedisActivityRetentionPreservesFailureDetails(t *testing.T) {
 }
 
 // requireEmptyActivity checks that both activity feeds serve empty arrays.
-func requireEmptyActivity(t *testing.T, st *Stats, label string) {
+func requireEmptyActivity(t *testing.T, st *Store, label string) {
 	t.Helper()
 	for path, want := range map[string]string{"/api/stats/errors": `{"errors":[]}`, "/api/requests": `{"requests":[]}`} {
 		w := activityResponse(st, path, "", context.Background())
@@ -171,8 +195,8 @@ func requireEmptyActivity(t *testing.T, st *Stats, label string) {
 func TestRedisActivityNamespaceIsolationAndEmptyShape(t *testing.T) {
 	mini := miniredis.RunT(t)
 	first, isolated := activityStats(t, mini, "first:"), activityStats(t, mini, "isolated:")
-	local := newStats(prometheus.NewRegistry(), config.StatsConfig{})
-	for _, st := range []*Stats{first, isolated, local} {
+	local := newStore(prometheus.NewRegistry(), config.StatsConfig{}, nil)
+	for _, st := range []*Store{first, isolated, local} {
 		requireEmptyActivity(t, st, "empty")
 	}
 	req := recordActivity(first, time.Now(), false)
@@ -296,7 +320,7 @@ func TestRedisActivityReadsHonorCancellationAndBoundedDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	_, err := st.recentUpstreamErrors(ctx)
+	_, err := st.RecentUpstreamErrors(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) || !hook.deadline.Equal(deadline) {
 		t.Fatalf("caller deadline was not preserved: deadline=%v err=%v", hook.deadline, err)
 	}
@@ -316,47 +340,17 @@ func TestRedisActivityIsReadableBeforeUpdateNotification(t *testing.T) {
 	if _, err := subscriber.ReceiveMessage(ctx); err != nil {
 		t.Fatal(err)
 	}
-	events, err := second.recentUpstreamErrors(ctx)
+	events, err := second.RecentUpstreamErrors(ctx)
 	if err != nil || len(events) != 1 || events[0].RequestID != req.ID {
 		t.Fatalf("notification preceded shared feed: events=%+v err=%v", events, err)
 	}
-	detail, ok, err := second.request(ctx, req.ID)
+	detail, ok, err := second.Request(ctx, req.ID)
 	if err != nil || !ok || !reflect.DeepEqual(detail, req) {
 		t.Fatalf("notification preceded shared inspection: detail=%+v ok=%v err=%v", detail, ok, err)
 	}
-	rows := second.snapshot()
+	rows := second.Snapshot()
 	if len(rows) != 1 || rows[0].Requests != 1 || rows[0].StatusCodes["503"] != 1 {
 		t.Fatalf("notification preceded shared counters: %+v", rows)
-	}
-}
-
-// Shapes travel with a request's inspection record into the shared feed, so
-// every replica answers /api/shapes/{id} with the same trees.
-func TestRedisActivitySharesShapeTraces(t *testing.T) {
-	mini := miniredis.RunT(t)
-	writer, reader := activityStats(t, mini, "fleet:"), activityStats(t, mini, "fleet:")
-	tr := writer.track("provider", "model")
-	writer.inspect(tr, "proxy-shapes", "chat")
-	tr.noteClientRequest(shape.Infer([]byte(`{"model":"alias","messages":[]}`)))
-	tr.noteUpstreamRequest(shape.Infer([]byte(`{"model":"upstream","messages":[],"max_tokens":16}`)))
-	tr.setUpstreamStatus(http.StatusOK)
-	tr.done()
-	if tr.request.Shapes == nil || tr.request.Shapes.RequestChanges == nil {
-		t.Fatalf("local trace = %+v", tr.request.Shapes)
-	}
-	detail, ok, err := reader.request(context.Background(), tr.request.ID)
-	if err != nil || !ok {
-		t.Fatalf("shared request: ok=%v err=%v", ok, err)
-	}
-	if detail.Shapes == nil || detail.Shapes.RequestChanges == nil || detail.Shapes.RequestChanges.Identical {
-		t.Fatalf("shared trace = %+v", detail.Shapes)
-	}
-	rec := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/shapes/"+tr.request.ID, nil)
-	request.SetPathValue("id", tr.request.ID)
-	(&Server{stats: reader}).handleShape(rec, request)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"request_upstream"`) {
-		t.Fatalf("shared shape detail: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -366,14 +360,17 @@ func TestSharedRejectionActivity(t *testing.T) {
 	mini := miniredis.RunT(t)
 	writer := activityStats(t, mini, "rejections:")
 	reader := activityStats(t, mini, "rejections:")
-	writer.recordRejection("provider", "model", "proxy-request", "openai-chat", "field \"x\" cannot be represented",
-		&ShapeTrace{ClientKind: "anthropic", RequestClient: shape.Infer([]byte(`{"x":1}`))})
+	writer.RecordRejection(Rejection{
+		Backend: "provider", Model: "model", ProxyRequestID: "proxy-request", Kind: "openai-chat",
+		Message: "field \"x\" cannot be represented",
+		Shapes:  &ShapeTrace{ClientKind: "anthropic", RequestClient: shape.Infer([]byte(`{"x":1}`))},
+	})
 
-	requests, err := reader.recentRequests(context.Background())
+	requests, err := reader.RecentRequests(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(requests) != 1 || requests[0].Status != statusRejected || requests[0].Shapes == nil {
+	if len(requests) != 1 || requests[0].Status != StatusRejected || requests[0].Shapes == nil {
 		t.Fatalf("shared requests = %+v", requests)
 	}
 	if keys := mini.Keys(); len(keys) == 0 {

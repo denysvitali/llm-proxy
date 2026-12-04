@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,7 @@ import (
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
 	"github.com/denysvitali/llm-proxy/internal/config"
-	"github.com/prometheus/client_golang/prometheus"
+	"github.com/denysvitali/llm-proxy/internal/stats"
 )
 
 func TestUpstreamErrorSummary(t *testing.T) {
@@ -41,13 +42,13 @@ func TestUpstreamErrorSummary(t *testing.T) {
 }
 
 func TestTrackerCapturesStatusAndMessage(t *testing.T) {
-	st := newStats(prometheus.NewRegistry(), config.StatsConfig{})
-	tr := st.track("venice", "stealth-ox-alpha")
+	st := newTestStore(t, config.StatsConfig{})
+	tr := newTracker(st, "venice", "stealth-ox-alpha")
 	tr.setUpstreamStatus(http.StatusTooManyRequests)
 	tr.noteUpstreamError([]byte(`{"error":{"message":"The model is currently overloaded","code":"overloaded"}}`))
 	tr.done()
 
-	models := st.snapshot()
+	models := st.Snapshot()
 	if len(models) != 1 {
 		t.Fatalf("models = %d, want 1", len(models))
 	}
@@ -55,7 +56,7 @@ func TestTrackerCapturesStatusAndMessage(t *testing.T) {
 	if m.StatusCodes["429"] != 1 {
 		t.Fatalf("StatusCodes = %v, want 429:1", m.StatusCodes)
 	}
-	recent := st.RecentUpstreamErrors()
+	recent := recentErrors(t, st)
 	if len(recent) != 1 {
 		t.Fatalf("recent = %d events, want 1", len(recent))
 	}
@@ -68,28 +69,28 @@ func TestTrackerCapturesStatusAndMessage(t *testing.T) {
 	}
 
 	// A later success must not clear the recorded failure counts.
-	ok := st.track("venice", "stealth-ox-alpha")
+	ok := newTracker(st, "venice", "stealth-ox-alpha")
 	ok.setUpstreamStatus(http.StatusOK)
 	ok.done()
-	models = st.snapshot()
+	models = st.Snapshot()
 	if models[0].StatusCodes["429"] != 1 || models[0].Successes != 1 {
 		t.Fatalf("after success: codes=%v successes=%d", models[0].StatusCodes, models[0].Successes)
 	}
-	if got := len(st.RecentUpstreamErrors()); got != 2 && got != 1 {
+	if got := len(recentErrors(t, st)); got != 2 && got != 1 {
 		// successes never enter the ring; only the one failure.
 		t.Fatalf("recent after success = %d events, want 1", got)
 	}
 }
 
 func TestTrackerBodyFailureOn200WithErrorObject(t *testing.T) {
-	st := newStats(prometheus.NewRegistry(), config.StatsConfig{})
-	tr := st.track("venice", "stealth-mock")
+	st := newTestStore(t, config.StatsConfig{})
+	tr := newTracker(st, "venice", "stealth-mock")
 	tr.setUpstreamStatus(http.StatusOK)
 	tr.markBodyFailure()
 	tr.errMsg = "quota exhausted behind a 200"
 	tr.done()
 
-	models := st.snapshot()
+	models := st.Snapshot()
 	if len(models) != 1 {
 		t.Fatalf("models = %d, want 1", len(models))
 	}
@@ -100,15 +101,15 @@ func TestTrackerBodyFailureOn200WithErrorObject(t *testing.T) {
 	if m.StatusCodes["200"] != 1 {
 		t.Fatalf("StatusCodes = %v, want 200:1", m.StatusCodes)
 	}
-	recent := st.RecentUpstreamErrors()
+	recent := recentErrors(t, st)
 	if len(recent) != 1 || recent[0].Message != "quota exhausted behind a 200" || recent[0].Status != "200" {
 		t.Fatalf("recent = %+v", recent)
 	}
 }
 
 func TestSnifferDetectsErrorShapedSuccess(t *testing.T) {
-	st := newStats(prometheus.NewRegistry(), config.StatsConfig{})
-	tr := st.track("venice", "stealth-mock")
+	st := newTestStore(t, config.StatsConfig{})
+	tr := newTracker(st, "venice", "stealth-mock")
 	tr.setUpstreamStatus(http.StatusOK)
 	sn := newSniffer(&nocloseReader{Reader: strings.NewReader(
 		`{"error":{"message":"mock chaos quota exhausted behind a 200","type":"insufficient_credits"}}`)}, tr, false, http.StatusOK)
@@ -119,36 +120,19 @@ func TestSnifferDetectsErrorShapedSuccess(t *testing.T) {
 	sn.Finish()
 	tr.done()
 
-	m := st.snapshot()[0]
+	m := st.Snapshot()[0]
 	if m.Successes != 0 || m.StatusCodes["200"] != 1 {
 		t.Fatalf("requests=%d successes=%d codes=%v", m.Requests, m.Successes, m.StatusCodes)
 	}
-	ev := st.RecentUpstreamErrors()[0]
+	ev := recentErrors(t, st)[0]
 	if ev.Message != "mock chaos quota exhausted behind a 200" {
 		t.Fatalf("message = %q", ev.Message)
 	}
 }
 
-func TestRecentRingOrderAndCap(t *testing.T) {
-	st := newStats(prometheus.NewRegistry(), config.StatsConfig{})
-	for i := 0; i < maxRecentErrors+10; i++ {
-		tr := st.track("b", "m")
-		tr.setUpstreamStatus(http.StatusServiceUnavailable)
-		tr.done()
-	}
-	recent := st.RecentUpstreamErrors()
-	if len(recent) != maxRecentErrors {
-		t.Fatalf("len(recent) = %d, want %d", len(recent), maxRecentErrors)
-	}
-	// Newest first: all entries are identical here, so verify count stays at cap.
-	if recent[0].Status != "503" {
-		t.Fatalf("status = %s", recent[0].Status)
-	}
-}
-
 func TestStatsErrorsEndpoint(t *testing.T) {
-	st := newStats(prometheus.NewRegistry(), config.StatsConfig{})
-	tr := st.track("opencode", "kimi-k3")
+	st := newTestStore(t, config.StatsConfig{})
+	tr := newTracker(st, "opencode", "kimi-k3")
 	tr.setUpstreamStatus(http.StatusBadGateway)
 	tr.noteTransportError(nil) // no transport error; message falls back to status text
 	tr.done()
@@ -160,7 +144,7 @@ func TestStatsErrorsEndpoint(t *testing.T) {
 		t.Fatalf("code = %d", w.Code)
 	}
 	var payload struct {
-		Errors []UpstreamErrorEvent `json:"errors"`
+		Errors []stats.UpstreamErrorEvent `json:"errors"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
@@ -174,19 +158,19 @@ func TestStatsErrorsEndpoint(t *testing.T) {
 }
 
 func TestRequestInspectionRetainsMetadataWithoutBodies(t *testing.T) {
-	st := newStats(prometheus.NewRegistry(), config.StatsConfig{})
-	tr := st.track("workbuddy", "hy3")
-	st.inspect(tr, "proxy-1", string(backend.KindOpenAIChat))
+	st := newTestStore(t, config.StatsConfig{})
+	tr := newTracker(st, "workbuddy", "hy3")
+	tr.inspect("proxy-1", string(backend.KindOpenAIChat))
 	tr.setUpstreamStatus(http.StatusBadRequest)
 	tr.noteUpstreamError([]byte(`{"msg":"rejected"}`))
 	tr.done()
 
-	list := st.RecentRequests()
+	list := recentRequests(t, st)
 	if len(list) != 1 || list[0].ID == "" || list[0].ProxyRequestID != "proxy-1" {
 		t.Fatalf("RecentRequests() = %+v", list)
 	}
-	detail, ok := st.Request(list[0].ID)
-	if !ok || detail.Backend != "workbuddy" || detail.Model != "hy3" || detail.Status != "400" {
+	detail, ok, err := st.Request(context.Background(), list[0].ID)
+	if err != nil || !ok || detail.Backend != "workbuddy" || detail.Model != "hy3" || detail.Status != "400" {
 		t.Fatalf("Request() = %+v, %v", detail, ok)
 	}
 	encoded, err := json.Marshal(detail)
@@ -203,7 +187,7 @@ func TestRequestInspectionRetainsMetadataWithoutBodies(t *testing.T) {
 	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "workbuddy/hy3") {
 		t.Fatalf("request endpoint exposed payload data: status=%d body=%s", response.Code, response.Body.String())
 	}
-	errors := st.RecentUpstreamErrors()
+	errors := recentErrors(t, st)
 	if len(errors) != 1 || errors[0].RequestID != list[0].ID {
 		t.Fatalf("RecentUpstreamErrors() = %+v", errors)
 	}

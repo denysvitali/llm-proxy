@@ -1,4 +1,4 @@
-package server
+package stats
 
 import (
 	"context"
@@ -21,12 +21,12 @@ type redisActivity struct {
 func (r *redisStats) requestsKey() string { return r.prefix + "recent:requests" }
 func (r *redisStats) errorsKey() string   { return r.prefix + "recent:errors" }
 
-func (r *redisStats) queueActivity(ctx context.Context, pipe redis.Pipeliner, a completedAttempt) error {
+func (r *redisStats) queueActivity(ctx context.Context, pipe redis.Pipeliner, a Attempt) error {
 	entry := redisActivity{}
-	if a.request.ID != "" {
-		entry.Request = &a.request
+	if a.Request.ID != "" {
+		entry.Request = &a.Request
 	}
-	if !a.success {
+	if !a.Success {
 		event := a.errorEvent()
 		entry.Error = &event
 	}
@@ -37,14 +37,14 @@ func (r *redisStats) queueActivity(ctx context.Context, pipe redis.Pipeliner, a 
 	if err != nil {
 		return fmt.Errorf("encode shared activity: %w", err)
 	}
-	id := a.request.ID
+	id := a.Request.ID
 	if id == "" {
 		id = rand.Text()
 	}
 	// Equal scores sort lexically by the exact nanosecond timestamp, then ID.
 	// This avoids float64 timestamp rounding and insertion-order differences
 	// between replicas. The newline separates the ordering prefix from JSON.
-	member := fmt.Sprintf("%020d:%s\n%s", a.at.UnixNano(), id, payload)
+	member := fmt.Sprintf("%020d:%s\n%s", a.At.UnixNano(), id, payload)
 	keys := make([]string, 0, 2)
 	if entry.Request != nil {
 		keys = append(keys, r.requestsKey())
@@ -100,18 +100,24 @@ func (r *redisStats) activity(ctx context.Context, failures bool) ([]redisActivi
 	return decodeRedisActivity(members, failures)
 }
 
-func (st *Stats) recentUpstreamErrors(ctx context.Context) ([]UpstreamErrorEvent, error) {
-	return recentActivity(ctx, st, true, st.RecentUpstreamErrors, func(entry redisActivity) *UpstreamErrorEvent { return entry.Error })
+// RecentUpstreamErrors returns the newest-first recent failure feed: shared
+// across replicas in Redis mode, process-local otherwise. It errors when
+// shared history is configured but cannot be read; reads are bounded to one
+// second within ctx.
+func (st *Store) RecentUpstreamErrors(ctx context.Context) ([]UpstreamErrorEvent, error) {
+	return recentActivity(ctx, st, true, st.localUpstreamErrors, func(entry redisActivity) *UpstreamErrorEvent { return entry.Error })
 }
 
-func (st *Stats) recentRequests(ctx context.Context) ([]InspectedRequest, error) {
-	return recentActivity(ctx, st, false, st.RecentRequests, func(entry redisActivity) *InspectedRequest { return entry.Request })
+// RecentRequests returns the newest-first inspected request feed, with the
+// same storage and failure semantics as RecentUpstreamErrors.
+func (st *Store) RecentRequests(ctx context.Context) ([]InspectedRequest, error) {
+	return recentActivity(ctx, st, false, st.localRequests, func(entry redisActivity) *InspectedRequest { return entry.Request })
 }
 
 // recentActivity reads one newest-first activity feed (failures or requests)
 // from shared storage, or from the process-local ring when the deployment does
 // not share request history.
-func recentActivity[T any](ctx context.Context, st *Stats, failures bool, local func() []T, item func(redisActivity) *T) ([]T, error) {
+func recentActivity[T any](ctx context.Context, st *Store, failures bool, local func() []T, item func(redisActivity) *T) ([]T, error) {
 	switch st.storageMode() {
 	case storageSharedFailed:
 		return nil, st.redisInitErr
@@ -131,12 +137,14 @@ func recentActivity[T any](ctx context.Context, st *Stats, failures bool, local 
 	return out, nil
 }
 
-func (st *Stats) request(ctx context.Context, id string) (InspectedRequest, bool, error) {
+// Request looks up one retained inspection record by ID in either feed. ok is
+// false when it has rolled off; err is set when shared history is unreadable.
+func (st *Store) Request(ctx context.Context, id string) (InspectedRequest, bool, error) {
 	switch st.storageMode() {
 	case storageSharedFailed:
 		return InspectedRequest{}, false, st.redisInitErr
 	case storageMetricsOnly, storageFile:
-		req, ok := st.Request(id)
+		req, ok := st.localRequest(id)
 		return req, ok, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)

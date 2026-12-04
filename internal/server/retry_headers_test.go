@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
+	"github.com/denysvitali/llm-proxy/internal/stats"
 )
 
 func TestAllAPIsPreserveRetryAfterOnUpstreamErrors(t *testing.T) {
@@ -70,7 +71,7 @@ func TestTranslatedUpstreamErrorIsReenvelopedAndInspected(t *testing.T) {
 	if got := strings.TrimSpace(rec.Body.String()); got != want {
 		t.Fatalf("body = %s, want %s", got, want)
 	}
-	requests := s.stats.RecentRequests()
+	requests := recentRequests(t, s.stats)
 	if len(requests) != 1 {
 		t.Fatalf("inspected requests = %d, want 1", len(requests))
 	}
@@ -78,7 +79,7 @@ func TestTranslatedUpstreamErrorIsReenvelopedAndInspected(t *testing.T) {
 	if req.Error != "api_key_expired: This API key has expired." {
 		t.Fatalf("inspected error = %q", req.Error)
 	}
-	if req.Shapes == nil || !bodyRecorded(req.Shapes.ResponseClient) {
+	if req.Shapes == nil || !stats.BodyRecorded(req.Shapes.ResponseClient) {
 		t.Fatalf("relayed error body shape not recorded: %+v", req.Shapes)
 	}
 }
@@ -94,23 +95,21 @@ func TestTranslationRejectionIsInspected(t *testing.T) {
 	if rec.Code != http.StatusBadRequest || upstream.callCount() != 0 {
 		t.Fatalf("status = %d, upstream calls = %d", rec.Code, upstream.callCount())
 	}
-	requests := s.stats.RecentRequests()
+	requests := recentRequests(t, s.stats)
 	if len(requests) != 1 {
 		t.Fatalf("inspected requests = %d, want 1", len(requests))
 	}
 	req := requests[0]
-	if req.Status != statusRejected || !strings.Contains(req.Error, `"unknown_control"`) || req.Kind != string(backend.KindOpenAIChat) {
+	if req.Status != stats.StatusRejected || !strings.Contains(req.Error, `"unknown_control"`) || req.Kind != string(backend.KindOpenAIChat) {
 		t.Fatalf("inspected = %+v", req)
 	}
 	if req.Shapes == nil || req.Shapes.RequestClient == nil || req.Shapes.RequestClient.Keys["unknown_control"] == nil {
 		t.Fatalf("client request shape missing the rejected field: %+v", req.Shapes)
 	}
-	if events := s.stats.RecentUpstreamErrors(); len(events) != 1 || events[0].Status != statusRejected {
+	if events := recentErrors(t, s.stats); len(events) != 1 || events[0].Status != stats.StatusRejected {
 		t.Fatalf("failure feed = %+v", events)
 	}
-	for _, ms := range s.stats.models {
-		if ms.requests != 0 {
-			t.Fatalf("rejection counted as backend traffic: %+v", ms)
-		}
+	if rows := s.stats.Snapshot(); len(rows) != 0 {
+		t.Fatalf("rejection counted as backend traffic: %+v", rows)
 	}
 }

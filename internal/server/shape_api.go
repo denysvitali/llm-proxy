@@ -8,7 +8,7 @@ import (
 // fingerprints (newest first). Each entry carries identity plus per-hop diff
 // counts; GET /api/shapes/{id} returns the full key/type trees.
 func (s *Server) handleShapes(w http.ResponseWriter, r *http.Request) {
-	requests, err := s.stats.recentRequests(r.Context())
+	requests, err := s.stats.RecentRequests(r.Context())
 	if err != nil {
 		writeHistoryUnavailable(w)
 		return
@@ -27,7 +27,7 @@ func (s *Server) handleShapes(w http.ResponseWriter, r *http.Request) {
 // request and response key/type trees on both sides of the conversion, plus
 // the structural diff at each hop.
 func (s *Server) handleShape(w http.ResponseWriter, r *http.Request) {
-	req, ok, err := s.stats.request(r.Context(), r.PathValue("id"))
+	req, ok, err := s.stats.Request(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeHistoryUnavailable(w)
 		return

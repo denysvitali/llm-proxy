@@ -9,7 +9,7 @@ import (
 // persistence enabled this aggregates all retained buckets ("all recorded
 // history"); otherwise it falls back to the Prometheus-backed counters.
 func (s *Server) handleStats(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"models": s.stats.snapshot()})
+	writeJSON(w, http.StatusOK, map[string]any{"models": s.stats.Snapshot()})
 }
 
 // writeHistoryUnavailable reports that shared (Redis) request history could
@@ -21,13 +21,13 @@ func writeHistoryUnavailable(w http.ResponseWriter) {
 // handleStatsErrors serves GET /api/stats/errors with the most recent
 // upstream failures (newest first), for the dashboard's error feed.
 func (s *Server) handleStatsErrors(w http.ResponseWriter, r *http.Request) {
-	events, err := s.stats.recentUpstreamErrors(r.Context())
+	events, err := s.stats.RecentUpstreamErrors(r.Context())
 	writeActivityFeed(w, "errors", events, err)
 }
 
 // handleRequests serves GET /api/requests with the newest-first request feed.
 func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
-	requests, err := s.stats.recentRequests(r.Context())
+	requests, err := s.stats.RecentRequests(r.Context())
 	writeActivityFeed(w, "requests", requests, err)
 }
 
@@ -42,7 +42,7 @@ func writeActivityFeed[T any](w http.ResponseWriter, key string, items []T, err 
 }
 
 func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
-	req, ok, err := s.stats.request(r.Context(), r.PathValue("id"))
+	req, ok, err := s.stats.Request(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeHistoryUnavailable(w)
 		return
@@ -66,7 +66,7 @@ func (s *Server) handleStatsBackendSeries(w http.ResponseWriter, r *http.Request
 		return
 	}
 	backendName := r.PathValue("backend")
-	result, _, err := s.stats.seriesAtScope(rng, time.Now(), backendName, r.PathValue("model"))
+	result, err := s.stats.SeriesFor(rng, time.Now(), backendName, r.PathValue("model"))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -82,7 +82,7 @@ func (s *Server) handleStatsSeries(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing required query parameter \"range\"; supported values: 1h, 6h, 24h, 7d"})
 		return
 	}
-	series, models, err := s.stats.seriesAt(rng, time.Now())
+	series, models, err := s.stats.Series(rng, time.Now())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

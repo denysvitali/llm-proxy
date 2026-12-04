@@ -1,4 +1,4 @@
-package server
+package stats
 
 import (
 	"context"
@@ -116,9 +116,9 @@ func (r *redisStats) close() {
 
 // record writes counters, failure status, and histograms in one transaction.
 // Using the attempt timestamp keeps all adapters in the same five-minute bucket.
-func (r *redisStats) record(ctx context.Context, a completedAttempt, retentionDays int) error {
-	modelName := a.backend + "\x00" + a.model
-	bucketPrefix := fmt.Sprintf("bucket:%d:", a.at.Unix()/300)
+func (r *redisStats) record(ctx context.Context, a Attempt, retentionDays int) error {
+	modelName := a.Backend + "\x00" + a.Model
+	bucketPrefix := fmt.Sprintf("bucket:%d:", a.At.Unix()/300)
 	pipe := r.client.TxPipeline()
 	pipe.SAdd(ctx, r.modelsKey(), modelName)
 	for field, value := range a.counters() {
@@ -127,24 +127,24 @@ func (r *redisStats) record(ctx context.Context, a completedAttempt, retentionDa
 			pipe.HIncrBy(ctx, r.modelKey(modelName), bucketPrefix+field, value)
 		}
 	}
-	if a.ttft > 0 {
-		pipe.HIncrBy(ctx, r.modelKey(modelName), bucketPrefix+"ttft:"+strconv.Itoa(histIndex(ttftEdges, a.ttft)), 1)
+	if a.TTFT > 0 {
+		pipe.HIncrBy(ctx, r.modelKey(modelName), bucketPrefix+"ttft:"+strconv.Itoa(histIndex(ttftEdges, a.TTFT)), 1)
 	}
-	if a.e2e > 0 {
-		pipe.HIncrBy(ctx, r.modelKey(modelName), bucketPrefix+"e2e:"+strconv.Itoa(histIndex(e2eEdges, a.e2e)), 1)
+	if a.E2E > 0 {
+		pipe.HIncrBy(ctx, r.modelKey(modelName), bucketPrefix+"e2e:"+strconv.Itoa(histIndex(e2eEdges, a.E2E)), 1)
 	}
-	if a.throughput > 0 {
-		pipe.HIncrBy(ctx, r.modelKey(modelName), bucketPrefix+"tps:"+strconv.Itoa(histIndex(tpsEdges, a.throughput)), 1)
+	if a.Throughput > 0 {
+		pipe.HIncrBy(ctx, r.modelKey(modelName), bucketPrefix+"tps:"+strconv.Itoa(histIndex(tpsEdges, a.Throughput)), 1)
 	}
 	if err := r.queueActivity(ctx, pipe, a); err != nil {
 		return err
 	}
-	return r.commit(ctx, pipe, modelName, retentionDays, requestEvent(a.request))
+	return r.commit(ctx, pipe, modelName, retentionDays, requestEvent(a.Request))
 }
 
 // recordActivity shares an inspection/failure entry without touching any
 // model counter, for requests that never reached a backend.
-func (r *redisStats) recordActivity(ctx context.Context, a completedAttempt) error {
+func (r *redisStats) recordActivity(ctx context.Context, a Attempt) error {
 	pipe := r.client.TxPipeline()
 	if err := r.queueActivity(ctx, pipe, a); err != nil {
 		return err
@@ -152,7 +152,7 @@ func (r *redisStats) recordActivity(ctx context.Context, a completedAttempt) err
 	if _, err := pipe.Exec(ctx); err != nil {
 		return err
 	}
-	_, err := r.client.Publish(ctx, r.updatesKey(), requestEvent(a.request)).Result()
+	_, err := r.client.Publish(ctx, r.updatesKey(), requestEvent(a.Request)).Result()
 	return err
 }
 
@@ -177,7 +177,7 @@ func (r *redisStats) recordToolErrors(ctx context.Context, backend, model string
 	pipe.SAdd(ctx, r.modelsKey(), modelName)
 	pipe.HIncrBy(ctx, r.modelKey(modelName), "tool_errors", n)
 	pipe.HIncrBy(ctx, r.modelKey(modelName), field, n)
-	return r.commit(ctx, pipe, modelName, retentionDays, statsUpdatedEvent)
+	return r.commit(ctx, pipe, modelName, retentionDays, updatedEvent)
 }
 
 // Limit queued replies per round trip while avoiding one network round trip
@@ -220,10 +220,10 @@ func (r *redisStats) snapshot(ctx context.Context, retentionDays int) ([]ModelSt
 	return summarizeModels(models, retentionDays, time.Now()), nil
 }
 
-func (st *Stats) seriesAtScopeRedis(ctx context.Context, rng string, now time.Time, backendName, modelName string) (scopedSeriesSet, []string, error) {
+func (st *Store) seriesForRedis(ctx context.Context, rng string, now time.Time, backendName, modelName string) (ScopedSeries, error) {
 	models, err := st.redis.loadModels(ctx)
 	if err != nil {
-		return scopedSeriesSet{}, nil, err
+		return ScopedSeries{}, err
 	}
 	return seriesFromModels(models, rng, now, backendName, modelName, st.cfg.RetentionDays)
 }

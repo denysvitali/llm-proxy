@@ -293,7 +293,7 @@ func (s *Server) sendWithRetry(ctx context.Context, log logrus.FieldLogger, rt r
 		if !retryableUpstream(resp, err) || attempt >= budget.attempts {
 			break
 		}
-		failed := s.stats.track(backendName, model)
+		failed := s.track(backendName, model)
 		retryLog := log
 		if resp != nil {
 			failed.setUpstreamStatus(resp.Status)

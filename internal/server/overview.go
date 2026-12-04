@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
+	"github.com/denysvitali/llm-proxy/internal/stats"
 )
 
 // Build identity shown by the overview API and SPA.
@@ -119,7 +120,7 @@ type overviewPage struct {
 	AuthEnabled           bool              `json:"authEnabled"`
 	Backends              []overviewBackend `json:"backends"`
 	Routes                []overviewRoute   `json:"routes"`
-	Stats                 []ModelStat       `json:"stats,omitempty"`
+	Stats                 []stats.ModelStat `json:"stats,omitempty"`
 	GrokUsage             usageMetadata     `json:"grokUsage"`
 	ZcodeUsage            usageMetadata     `json:"zcodeUsage"`
 	MiniMaxUsage          usageMetadata     `json:"minimaxUsage"`
@@ -207,7 +208,7 @@ func (s *Server) buildOverviewPage(r *http.Request) overviewPage {
 		page.DefaultRoute = overviewRoute{Model: "anything unmatched", Backend: d.Backend, Upstream: d.Model}
 	}
 
-	page.Stats = s.stats.snapshot()
+	page.Stats = s.stats.Snapshot()
 
 	page.ClaudeSnippet = fmt.Sprintf(
 		"ANTHROPIC_BASE_URL=http://%s ANTHROPIC_AUTH_TOKEN=<key> claude --model %s",

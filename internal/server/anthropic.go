@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -45,7 +46,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 
 	// Errored tool results arrive one turn after the call they answer;
 	// counting them here is what makes the tool-call error rate meaningful.
-	s.stats.recordInboundToolErrors(body, chain[0].backend.Name(), chain[0].model)
+	s.recordInboundToolErrors(body, chain[0].backend.Name(), chain[0].model)
 
 	log := s.log.WithFields(logrus.Fields{
 		"request_id": RequestID(r.Context()),
@@ -93,4 +94,55 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Add("Warning", `299 llm-proxy "token count is a conservative estimate"`)
 	writeJSON(w, http.StatusOK, map[string]int{"input_tokens": tokens})
+}
+
+// recordInboundToolErrors attributes errored tool results carried by an
+// inbound request body to the resolved backend/model. This is what makes the
+// tool-call error rate meaningful: the error surfaces one turn after the
+// tool call itself. Only blocks in the LAST message are counted: agent loops
+// replay the full history each turn, so earlier messages are re-sends whose
+// errors were already counted on the turn they first appeared. Counting the
+// whole body would multiply one real error by the number of subsequent turns
+// (3 errors replayed over 10 turns → a "3000%" error rate).
+func (s *Server) recordInboundToolErrors(body []byte, backendName, model string) {
+	if n := countErroredToolResults(body, true); n > 0 {
+		s.stats.RecordToolErrors(backendName, model, int64(n))
+	}
+}
+
+// countErroredToolResults counts Anthropic tool_result blocks flagged
+// is_error in an inbound request body. Only Anthropic-shaped requests carry
+// an explicit error flag; OpenAI tool results are plain content. With
+// lastMessageOnly, only the final message is scanned — inbound agent-loop
+// requests replay prior turns, so scanning everything would recount errors
+// that already surfaced.
+func countErroredToolResults(body []byte, lastMessageOnly bool) int {
+	var probe struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &probe) != nil {
+		return 0
+	}
+	messages := probe.Messages
+	if lastMessageOnly && len(messages) > 0 {
+		messages = messages[len(messages)-1:]
+	}
+	n := 0
+	for _, msg := range messages {
+		var blocks []struct {
+			Type    string `json:"type"`
+			IsError bool   `json:"is_error"`
+		}
+		if json.Unmarshal(msg.Content, &blocks) != nil {
+			continue // string content carries no tool results
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_result" && b.IsError {
+				n++
+			}
+		}
+	}
+	return n
 }

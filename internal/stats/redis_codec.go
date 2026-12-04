@@ -1,13 +1,13 @@
-package server
+package stats
 
 import (
 	"strconv"
 	"strings"
-	"time"
 )
 
 // Redis hash decoding is independent of transport and uses the same snapshots
-// as memory/JSON storage. Keep field names compatible with existing stores.
+// as memory/JSON storage. Keep field names compatible with existing stores:
+// bucket:<window>:<counter> and bucket:<window>:<status|ttft|e2e|tps>:<key>.
 func redisBuckets(fields map[string]string) map[int64]*bucket {
 	buckets := make(map[int64]*bucket)
 	for field, value := range fields {
@@ -21,65 +21,70 @@ func redisBuckets(fields map[string]string) map[int64]*bucket {
 		}
 		b, ok := buckets[win]
 		if !ok {
-			b = &bucket{
-				WindowStart:       time.Unix(win*300, 0).UTC(),
-				TTFTBuckets:       make([]uint64, len(ttftEdges)),
-				E2EBuckets:        make([]uint64, len(e2eEdges)),
-				ThroughputBuckets: make([]uint64, len(tpsEdges)),
-			}
+			b = newBucket(win)
 			buckets[win] = b
 		}
 		n := redisUint(value)
-		switch parts[2] {
-		case "requests":
-			b.Requests = n
-		case "successes":
-			b.Successes = n
-		case "tokens_in":
-			b.TokensIn = n
-		case "tokens_out":
-			b.TokensOut = n
-		case "cache_read":
-			b.CacheRead = n
-		case "cache_write":
-			b.CacheWrite = n
-		case "tool_calls":
-			b.ToolCalls = n
-		case "tool_errors":
-			b.ToolErrors = n
-		case "status":
-			if len(parts) != 4 || n == 0 {
-				continue
-			}
-			if b.StatusCodes == nil {
-				b.StatusCodes = map[string]uint64{}
-			}
-			b.StatusCodes[parts[3]] += n
-		case "ttft", "e2e", "tps":
-			if len(parts) != 4 {
-				continue
-			}
-			idx, err := strconv.Atoi(parts[3])
-			if err != nil {
-				continue
-			}
-			switch parts[2] {
-			case "ttft":
-				if idx >= 0 && idx < len(b.TTFTBuckets) {
-					b.TTFTBuckets[idx] = n
-				}
-			case "e2e":
-				if idx >= 0 && idx < len(b.E2EBuckets) {
-					b.E2EBuckets[idx] = n
-				}
-			case "tps":
-				if idx >= 0 && idx < len(b.ThroughputBuckets) {
-					b.ThroughputBuckets[idx] = n
-				}
-			}
+		if !b.setCounter(parts[2], n) && len(parts) == 4 {
+			b.setKeyed(parts[2], parts[3], n)
 		}
 	}
 	return buckets
+}
+
+// setCounter stores one plain bucket counter, reporting whether name is one.
+func (b *bucket) setCounter(name string, n uint64) bool {
+	var dst *uint64
+	switch name {
+	case "requests":
+		dst = &b.Requests
+	case "successes":
+		dst = &b.Successes
+	case "tokens_in":
+		dst = &b.TokensIn
+	case "tokens_out":
+		dst = &b.TokensOut
+	case "cache_read":
+		dst = &b.CacheRead
+	case "cache_write":
+		dst = &b.CacheWrite
+	case "tool_calls":
+		dst = &b.ToolCalls
+	case "tool_errors":
+		dst = &b.ToolErrors
+	default:
+		return false
+	}
+	*dst = n
+	return true
+}
+
+// setKeyed stores one keyed bucket field: a non-2xx status count or a
+// histogram slot. Unknown kinds and out-of-range slots are ignored.
+func (b *bucket) setKeyed(kind, key string, n uint64) {
+	var hist []uint64
+	switch kind {
+	case "status":
+		if n == 0 {
+			return
+		}
+		if b.StatusCodes == nil {
+			b.StatusCodes = map[string]uint64{}
+		}
+		b.StatusCodes[key] += n
+		return
+	case "ttft":
+		hist = b.TTFTBuckets
+	case "e2e":
+		hist = b.E2EBuckets
+	case "tps":
+		hist = b.ThroughputBuckets
+	default:
+		return
+	}
+	if idx, err := strconv.Atoi(key); err == nil && idx >= 0 && idx < len(hist) {
+		hist[idx] = n
+	}
 }
 
 func redisUint(value string) uint64 {

@@ -106,11 +106,11 @@ func runCodexFailureClientAPIs(t *testing.T, cases []codexFailureCase) {
 							if strings.Contains(rec.Body.String(), "message_stop") || strings.Contains(rec.Body.String(), "[DONE]") || strings.Contains(rec.Body.String(), "response.completed") {
 								t.Fatalf("failed response completed normally: %s", rec.Body)
 							}
-							errors := s.stats.RecentUpstreamErrors()
+							errors := recentErrors(t, s.stats)
 							if len(errors) != 1 || !strings.Contains(errors[0].Message, failure.message) {
 								t.Fatalf("failure summary = %+v", errors)
 							}
-							models := s.stats.snapshot()
+							models := s.stats.Snapshot()
 							if len(models) != 1 || models[0].Requests != 1 || models[0].Successes != 0 {
 								t.Fatalf("failed stream count = %+v", models)
 							}

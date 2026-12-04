@@ -1,4 +1,4 @@
-package server
+package stats
 
 import (
 	"encoding/json"
@@ -77,7 +77,7 @@ func (l *persistLoop) halt() bool {
 	return false
 }
 
-func (st *Stats) startPersist() {
+func (st *Store) startPersist() {
 	stop, ok := st.persistLoop.begin()
 	if !ok {
 		return
@@ -96,8 +96,9 @@ func (st *Stats) startPersist() {
 	}()
 }
 
-// Close stops the background persistence goroutine and flushes once.
-func (st *Stats) Close() error {
+// Close stops the background persistence goroutine, flushes the JSON
+// snapshot once more (file mode), and closes the shared Redis client.
+func (st *Store) Close() error {
 	if st.persistLoop.halt() {
 		st.persist()
 	}
@@ -129,11 +130,11 @@ type modelSnapshot struct {
 
 // snapshotForPersist owns every map and slice it returns. Persistence can encode
 // it after releasing the model locks while requests continue to update stats.
-func (st *Stats) snapshotForPersist() *statsSnapshot {
+func (st *Store) snapshotForPersist() *statsSnapshot {
 	return &statsSnapshot{Version: 1, SavedAt: time.Now().UTC(), Models: st.snapshotModels()}
 }
 
-func (st *Stats) snapshotModels() map[string]modelSnapshot {
+func (st *Store) snapshotModels() map[string]modelSnapshot {
 	models := make(map[string]modelSnapshot)
 	st.mu.RLock()
 	defer st.mu.RUnlock()
@@ -166,7 +167,7 @@ func (st *Stats) snapshotModels() map[string]modelSnapshot {
 
 // persist flushes the in-memory model to PersistFile atomically (write temp in
 // the same directory, then rename), mirroring auth.Store's pattern.
-func (st *Stats) persist() {
+func (st *Store) persist() {
 	snap := st.snapshotForPersist()
 	b, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
@@ -201,7 +202,7 @@ func (st *Stats) persist() {
 // load restores a previously saved snapshot into st, dropping expired buckets.
 // Cumulative counters are set (not added to): the in-memory model starts from
 // the snapshot's values.
-func (st *Stats) load(path string) error {
+func (st *Store) load(path string) error {
 	if path == "" {
 		return nil
 	}

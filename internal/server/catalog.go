@@ -350,26 +350,8 @@ func (c *catalogCache) fetch(ctx context.Context, b backend.Backend, log logrus.
 	}
 	now := time.Now()
 	if err != nil {
-		if hasCached {
-			// Age is measured from when the entry was last refreshed.
-			age := now.Sub(cached.fetchedAt)
-			if cached.staleness(now) == catalogStaleServable {
-				if now.Sub(cached.lastWarn) >= catalogStaleWarnInterval {
-					c.mu.Lock()
-					if existing, still := c.entries[b.Name()]; still {
-						existing.lastWarn = now
-						c.entries[b.Name()] = existing
-					}
-					c.mu.Unlock()
-					log.WithField("backend", b.Name()).
-						WithField("age", age.Round(time.Second)).
-						Warn("serving stale model catalog; backend /models is failing")
-				}
-				return cached.models, nil
-			}
-			log.WithField("backend", b.Name()).
-				WithField("age", age.Round(time.Second)).
-				Warn("stale model catalog exceeds maximum age; propagating backend error")
+		if hasCached && c.serveStale(b.Name(), log, cached, now) {
+			return cached.models, nil
 		}
 		return nil, err
 	}
@@ -383,6 +365,29 @@ func (c *catalogCache) fetch(ctx context.Context, b backend.Backend, log logrus.
 	}
 	c.mu.Unlock()
 	return models, nil
+}
+
+// serveStale decides whether a cached catalog may answer for a failing
+// backend /models, logging the decision (stale serving at most once per
+// catalogStaleWarnInterval).
+func (c *catalogCache) serveStale(name string, log logrus.FieldLogger, cached cachedCatalog, now time.Time) bool {
+	// Age is measured from when the entry was last refreshed.
+	age := now.Sub(cached.fetchedAt)
+	entry := log.WithField("backend", name).WithField("age", age.Round(time.Second))
+	if cached.staleness(now) != catalogStaleServable {
+		entry.Warn("stale model catalog exceeds maximum age; propagating backend error")
+		return false
+	}
+	if now.Sub(cached.lastWarn) >= catalogStaleWarnInterval {
+		c.mu.Lock()
+		if existing, still := c.entries[name]; still {
+			existing.lastWarn = now
+			c.entries[name] = existing
+		}
+		c.mu.Unlock()
+		entry.Warn("serving stale model catalog; backend /models is failing")
+	}
+	return true
 }
 
 // catalogJitter stretches a TTL by up to ±10% so several backends refreshed

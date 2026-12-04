@@ -1,4 +1,4 @@
-package server
+package stats
 
 import (
 	"context"
@@ -43,10 +43,11 @@ type Percentiles struct {
 	P99 float64 `json:"p99"`
 }
 
-// snapshot aggregates the per-model summary. Redis and JSON preserve lifetime
+// Snapshot aggregates the per-model summary served by /stats and the
+// dashboard, sorted by backend then model. Redis and JSON preserve lifetime
 // counters with retained latency windows; otherwise Prometheus supplies this
 // process's counters and latency observations.
-func (st *Stats) snapshot() []ModelStat {
+func (st *Store) Snapshot() []ModelStat {
 	mode := st.storageMode()
 	if mode == storageShared {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -61,7 +62,7 @@ func (st *Stats) snapshot() []ModelStat {
 	return st.snapshotFromBuckets()
 }
 
-func (st *Stats) snapshotFromPrometheus() []ModelStat {
+func (st *Store) snapshotFromPrometheus() []ModelStat {
 	type row struct {
 		stat               ModelStat
 		ttft, e2e, through *dto.Histogram
@@ -274,7 +275,7 @@ func percentilesFromCounts(counts []uint64, edges []float64) Percentiles {
 	}
 }
 
-func (st *Stats) snapshotFromBuckets() []ModelStat {
+func (st *Store) snapshotFromBuckets() []ModelStat {
 	return summarizeModels(st.snapshotModels(), st.cfg.RetentionDays, time.Now())
 }
 

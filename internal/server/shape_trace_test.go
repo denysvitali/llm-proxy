@@ -10,6 +10,7 @@ import (
 	"github.com/denysvitali/llm-proxy/internal/backend"
 	"github.com/denysvitali/llm-proxy/internal/config"
 	"github.com/denysvitali/llm-proxy/internal/shape"
+	"github.com/denysvitali/llm-proxy/internal/stats"
 )
 
 // httptestGet issues an unauthenticated GET against the server's full handler.
@@ -35,9 +36,9 @@ func responseHas(rec *httptest.ResponseRecorder, status int, fragments ...string
 }
 
 // shapesFor returns the only retained shape trace in the stats state.
-func shapesFor(t *testing.T, s *Server) *ShapeTrace {
+func shapesFor(t *testing.T, s *Server) *stats.ShapeTrace {
 	t.Helper()
-	requests := s.stats.RecentRequests()
+	requests := recentRequests(t, s.stats)
 	if len(requests) != 1 {
 		t.Fatalf("retained requests = %d, want 1", len(requests))
 	}
@@ -187,8 +188,8 @@ func TestShapeAPIExposesSummariesAndDetails(t *testing.T) {
 	}
 	detail := httptestGet(t, s, "/api/shapes/"+summary.ID)
 	var trace struct {
-		ID     string      `json:"id"`
-		Shapes *ShapeTrace `json:"shapes"`
+		ID     string            `json:"id"`
+		Shapes *stats.ShapeTrace `json:"shapes"`
 	}
 	if err := json.Unmarshal(detail.Body.Bytes(), &trace); err != nil {
 		t.Fatalf("decode detail: %v (%s)", err, detail.Body.String())

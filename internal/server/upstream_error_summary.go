@@ -7,12 +7,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-)
 
-// maxErrorMessageLen bounds one upstream error summary kept in stats and the
-// recent-errors ring: long enough to hold a provider's sentence, short enough
-// that a hostile body cannot bloat memory or the dashboard.
-const maxErrorMessageLen = 240
+	"github.com/denysvitali/llm-proxy/internal/stats"
+)
 
 // wireErrorObj unions the "error" objects Anthropic and OpenAI-shaped
 // services attach to failed responses. Code accepts either spelling since
@@ -26,7 +23,7 @@ type wireErrorObj struct {
 // upstreamErrorSummary is upstreamErrorText bounded for stats, logs, and the
 // recent-errors ring.
 func upstreamErrorSummary(body []byte) string {
-	return truncateMessage(upstreamErrorText(body))
+	return stats.TruncateMessage(upstreamErrorText(body))
 }
 
 // upstreamErrorText extracts the human-readable message from an upstream
@@ -130,15 +127,4 @@ func firstLine(s string) string {
 		}
 	}
 	return ""
-}
-
-// truncateMessage clamps a message to maxErrorMessageLen runes after folding
-// whitespace, marking cut messages with an ellipsis.
-func truncateMessage(msg string) string {
-	msg = strings.Join(strings.Fields(msg), " ")
-	runes := []rune(msg)
-	if len(runes) <= maxErrorMessageLen {
-		return msg
-	}
-	return string(runes[:maxErrorMessageLen-1]) + "…"
 }

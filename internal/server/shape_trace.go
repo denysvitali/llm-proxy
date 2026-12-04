@@ -4,43 +4,8 @@ import (
 	"time"
 
 	"github.com/denysvitali/llm-proxy/internal/shape"
+	"github.com/denysvitali/llm-proxy/internal/stats"
 )
-
-// ShapeTrace is the key/type structure of one upstream attempt on both sides
-// of the translation matrix. It answers "what flows where" without retaining
-// any value: the request the client sent, the request actually forwarded, the
-// response the upstream returned, and the response relayed back — plus the
-// structural diff at each hop.
-//
-// Only keys and JSON types are recorded. Prompts, tool arguments, and
-// credentials cannot appear in a trace because inference never keeps a value.
-type ShapeTrace struct {
-	// ClientKind is the inbound API the client spoke; WireKind is the format
-	// actually sent upstream. Together they name both ends of the conversion.
-	ClientKind       string            `json:"client_kind,omitempty"`
-	WireKind         string            `json:"wire_kind,omitempty"`
-	RequestClient    *shape.Node       `json:"request_client,omitempty"`
-	RequestUpstream  *shape.Node       `json:"request_upstream,omitempty"`
-	RequestChanges   *shape.DiffReport `json:"request_changes,omitempty"`
-	ResponseUpstream *shape.Body       `json:"response_upstream,omitempty"`
-	ResponseClient   *shape.Body       `json:"response_client,omitempty"`
-	ResponseChanges  *shape.DiffReport `json:"response_changes,omitempty"`
-
-	// native marks a passthrough exchange, where the relayed bytes are the
-	// upstream body itself; the response shape then needs no second tap.
-	native bool
-}
-
-// hasContent reports whether any side of the trace was recorded.
-func (t *ShapeTrace) hasContent() bool {
-	return t != nil && (t.RequestClient != nil || t.RequestUpstream != nil ||
-		bodyRecorded(t.ResponseUpstream) || bodyRecorded(t.ResponseClient))
-}
-
-// bodyRecorded reports whether a body carries a recorded format.
-func bodyRecorded(body *shape.Body) bool {
-	return body != nil && body.Format != "" && body.Format != "empty"
-}
 
 // noteClientRequest records the inbound request's shape.
 func (t *tracker) noteClientRequest(node *shape.Node) {
@@ -63,7 +28,7 @@ func (t *tracker) noteUpstreamRequest(node *shape.Node) {
 // the one that describes what actually happened, and an earlier failed
 // attempt's error body must not contaminate it.
 func (t *tracker) noteUpstreamResponse(body *shape.Body) {
-	if bodyRecorded(body) {
+	if stats.BodyRecorded(body) {
 		t.shapes.ResponseUpstream = body
 	}
 }
@@ -72,7 +37,7 @@ func (t *tracker) noteUpstreamResponse(body *shape.Body) {
 // stream starts over, so the last recorded body wins rather than merging
 // duplicate events.
 func (t *tracker) noteClientResponse(body *shape.Body) {
-	if bodyRecorded(body) {
+	if stats.BodyRecorded(body) {
 		t.shapes.ResponseClient = body
 	}
 }
@@ -84,13 +49,13 @@ func (t *tracker) finishShapes() {
 	if trace.RequestClient != nil && trace.RequestUpstream != nil {
 		trace.RequestChanges = shape.Diff(jsonShape(trace.RequestClient), jsonShape(trace.RequestUpstream))
 	}
-	if trace.native && trace.ResponseClient == nil && bodyRecorded(trace.ResponseUpstream) {
+	if t.native && trace.ResponseClient == nil && stats.BodyRecorded(trace.ResponseUpstream) {
 		trace.ResponseClient = trace.ResponseUpstream
 	}
 	if trace.ResponseUpstream != nil && trace.ResponseClient != nil {
 		trace.ResponseChanges = shape.Diff(trace.ResponseUpstream, trace.ResponseClient)
 	}
-	if trace.hasContent() {
+	if trace.HasContent() {
 		t.request.Shapes = &trace
 	}
 }
@@ -142,7 +107,7 @@ func diffSummary(report *shape.DiffReport) DiffSummary {
 }
 
 // shapeSummary renders one inspected request's fingerprint.
-func shapeSummary(req InspectedRequest) ShapeSummary {
+func shapeSummary(req stats.InspectedRequest) ShapeSummary {
 	summary := ShapeSummary{
 		ID: req.ID, At: req.At, ProxyRequestID: req.ProxyRequestID,
 		Backend: req.Backend, Model: req.Model, Kind: req.Kind, Status: req.Status,

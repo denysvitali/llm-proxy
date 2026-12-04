@@ -1,4 +1,4 @@
-package server
+package stats
 
 import (
 	"context"
@@ -21,19 +21,18 @@ func TestRedisStatsAreSharedAcrossInstances(t *testing.T) {
 		RedisURL:       redisURL,
 		RedisKeyPrefix: "test:llm-proxy:",
 	}
-	first := newStats(prometheus.NewRegistry(), cfg)
-	second := newStats(prometheus.NewRegistry(), cfg)
+	first := newStore(prometheus.NewRegistry(), cfg, nil)
+	second := newStore(prometheus.NewRegistry(), cfg, nil)
 	defer func() { _ = first.Close() }()
 	defer func() { _ = second.Close() }()
 
-	tracker := first.track("opencode-go", "kimi-k3")
-	tracker.rep = usageReport{input: 100, output: 25, cacheRead: 50, toolCalls: 2}
-	tracker.setUpstreamStatus(200)
-	tracker.noteFirstByte()
-	tracker.done()
-	second.recordToolErrors("opencode-go", "kimi-k3", 1)
+	first.RecordAttempt(Attempt{
+		At: time.Now(), Backend: "opencode-go", Model: "kimi-k3", Status: "200", Success: true,
+		Usage: Usage{Input: 100, Output: 25, CacheRead: 50, ToolCalls: 2}, TTFT: 0.1, E2E: 0.2,
+	})
+	second.RecordToolErrors("opencode-go", "kimi-k3", 1)
 
-	rows := second.snapshot()
+	rows := second.Snapshot()
 	if len(rows) != 1 {
 		t.Fatalf("rows = %d, want one shared model row: %+v", len(rows), rows)
 	}
@@ -48,9 +47,9 @@ func TestRedisStatsAreSharedAcrossInstances(t *testing.T) {
 		t.Fatalf("shared tool stats = %+v", row)
 	}
 
-	series, models, err := second.seriesAt("1h", time.Now())
+	series, models, err := second.Series("1h", time.Now())
 	if err != nil {
-		t.Fatalf("seriesAt: %v", err)
+		t.Fatalf("Series: %v", err)
 	}
 	if len(models) != 1 || models[0] != "kimi-k3" {
 		t.Fatalf("shared series models = %#v", models)
@@ -157,11 +156,11 @@ func TestRedisStatsReadsModelsInBoundedBatches(t *testing.T) {
 
 func TestRedisStatsCommandFailureFallsBackToLocal(t *testing.T) {
 	mini := miniredis.RunT(t)
-	st := newStats(prometheus.NewRegistry(), config.StatsConfig{RedisURL: "redis://" + mini.Addr()})
+	st := newStore(prometheus.NewRegistry(), config.StatsConfig{RedisURL: "redis://" + mini.Addr()}, nil)
 	t.Cleanup(func() { _ = st.Close() })
 	now := time.Now()
-	st.recordAttempt(completedAttempt{at: now, backend: "a", model: "m", status: "200", success: true,
-		usage: usageReport{input: 7, output: 3}})
+	st.RecordAttempt(Attempt{At: now, Backend: "a", Model: "m", Status: "200", Success: true,
+		Usage: Usage{Input: 7, Output: 3}})
 	if _, err := mini.SAdd(st.redis.modelsKey(), "bad\x00model"); err != nil {
 		t.Fatal(err)
 	}
@@ -171,11 +170,11 @@ func TestRedisStatsCommandFailureFallsBackToLocal(t *testing.T) {
 	if models, err := st.redis.loadModels(context.Background()); err == nil || models != nil {
 		t.Fatalf("command failure returned partial snapshot: models=%d err=%v", len(models), err)
 	}
-	rows := st.snapshot()
+	rows := st.Snapshot()
 	if len(rows) != 1 || rows[0].Backend != "a" || rows[0].Requests != 1 || rows[0].InputTokens != 7 {
 		t.Fatalf("local fallback = %+v", rows)
 	}
-	series, models, err := st.seriesAt("1h", now)
+	series, models, err := st.Series("1h", now)
 	if err != nil || len(models) != 1 || models[0] != "m" {
 		t.Fatalf("local series models=%v err=%v", models, err)
 	}

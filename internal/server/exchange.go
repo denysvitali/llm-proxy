@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
 	"github.com/denysvitali/llm-proxy/internal/shape"
+	"github.com/denysvitali/llm-proxy/internal/stats"
 	"github.com/denysvitali/llm-proxy/internal/translate"
 )
 
@@ -276,9 +278,12 @@ func (s *Server) exchangeChain(
 // client request's key/type structure so the offending field is visible in
 // the inspector. wireKind is empty when no wire could be chosen at all.
 func (s *Server) noteRejection(r *http.Request, rt route, env translateEnv, wireKind backend.Kind, message string) {
-	trace := &ShapeTrace{ClientKind: string(env.kind), WireKind: string(wireKind)}
+	trace := &stats.ShapeTrace{ClientKind: string(env.kind), WireKind: string(wireKind)}
 	trace.RequestClient = shape.Infer(env.body)
-	s.stats.recordRejection(rt.backend.Name(), rt.model, RequestID(r.Context()), string(wireKind), message, trace)
+	s.stats.RecordRejection(stats.Rejection{
+		Backend: rt.backend.Name(), Model: rt.model, ProxyRequestID: RequestID(r.Context()),
+		Kind: string(wireKind), Message: message, Shapes: trace,
+	})
 }
 
 // exchange dispatches one prepared request: sends upstream on the chosen
@@ -302,7 +307,7 @@ func (s *Server) exchange(
 	env translateEnv,
 	final bool,
 ) (result exchangeResult) {
-	tr := s.stats.track(rt.backend.Name(), rt.model)
+	tr := s.track(rt.backend.Name(), rt.model)
 	defer tr.done()
 
 	// One child span per backend attempt, so a fallback chain shows up as
@@ -364,11 +369,11 @@ func (s *Server) exchange(
 	// Keep only request metadata in the dashboard history. The request and
 	// translated payloads can contain prompts, tool inputs, and credentials;
 	// neither should outlive this exchange in proxy-owned state.
-	s.stats.inspect(tr, RequestID(r.Context()), string(wireFormat))
+	tr.inspect(RequestID(r.Context()), string(wireFormat))
 	// Record the key/type structure of both request sides: what the client
 	// sent and what this attempt actually forwards. Values never leave here.
 	tr.shapes.ClientKind, tr.shapes.WireKind = string(env.kind), string(wireFormat)
-	tr.shapes.native = wire.native
+	tr.native = wire.native
 	tr.noteClientRequest(shape.Infer(env.body))
 	tr.noteUpstreamRequest(shape.Infer(payload))
 	// Every attempt's body is sniffed against the same tracker: usage fields
@@ -442,28 +447,45 @@ func (s *Server) exchange(
 	case env.streaming:
 		result = s.relayTranslatedStreaming(r.Context(), w, log, rt, resp, fetch, env, wire.path.stream, tr)
 	default:
-		data, err := s.fetchResponseBody(r.Context(), rt, resp, fetch, maxTranslatedResponseBody)
-		if err != nil {
-			log.WithError(err).Warn("reading upstream response body failed")
-			return finish(failedExchange(fmt.Sprintf("upstream response could not be read: %v", err)))
-		}
-		out, err := wire.path.decode(env, data)
-		if err != nil {
-			var upstreamErr *translate.UpstreamError
-			if errors.As(err, &upstreamErr) {
-				log.WithError(err).Warn("upstream answered success with an error body")
-				return finish(failedExchange(fmt.Sprintf("upstream returned an error: %v", upstreamErr)))
-			}
-			log.WithError(err).Warn("translating upstream response failed")
-			return finish(failedExchange("upstream returned an unreadable response"))
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		if err := json.NewEncoder(w).Encode(json.RawMessage(out)); err != nil {
-			return finish(deliveryFailure(true, err.Error()))
-		}
-		tr.noteClientResponse(shape.FromBytes(out))
-		result = servedExchange(true)
+		result = s.relayTranslatedBuffered(r.Context(), w, log, rt, resp, fetch, env, wire, tr)
 	}
 	return finish(result)
+}
+
+// relayTranslatedBuffered reads a complete successful upstream body, decodes
+// it into the client's dialect, and writes it as one JSON response. It
+// reports failures without writing them: exchange owns the final error.
+func (s *Server) relayTranslatedBuffered(
+	ctx context.Context,
+	w http.ResponseWriter,
+	log logrus.FieldLogger,
+	rt route,
+	resp *backend.Response,
+	fetch upstreamFetch,
+	env translateEnv,
+	wire resolvedWire,
+	tr *tracker,
+) exchangeResult {
+	data, err := s.fetchResponseBody(ctx, rt, resp, fetch, maxTranslatedResponseBody)
+	if err != nil {
+		log.WithError(err).Warn("reading upstream response body failed")
+		return failedExchange(fmt.Sprintf("upstream response could not be read: %v", err))
+	}
+	out, err := wire.path.decode(env, data)
+	if err != nil {
+		var upstreamErr *translate.UpstreamError
+		if errors.As(err, &upstreamErr) {
+			log.WithError(err).Warn("upstream answered success with an error body")
+			return failedExchange(fmt.Sprintf("upstream returned an error: %v", upstreamErr))
+		}
+		log.WithError(err).Warn("translating upstream response failed")
+		return failedExchange("upstream returned an unreadable response")
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if err := json.NewEncoder(w).Encode(json.RawMessage(out)); err != nil {
+		return deliveryFailure(true, err.Error())
+	}
+	tr.noteClientResponse(shape.FromBytes(out))
+	return servedExchange(true)
 }
