@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
+	"github.com/denysvitali/llm-proxy/internal/backend/devicelogin"
 )
 
 const (
@@ -211,6 +212,9 @@ func expiring(credentials *Credentials) bool {
 	return credentials.ExpiresAt > 0 && credentials.ExpiresAt <= time.Now().Add(sessionExpiryWindow).Unix()
 }
 
+// defaultDevicePollInterval is RFC 8628's default when the server omits one.
+const defaultDevicePollInterval = 5 * time.Second
+
 type deviceCodeResponse struct {
 	DeviceAuthID string         `json:"device_auth_id"`
 	UserCode     string         `json:"user_code"`
@@ -262,35 +266,33 @@ func (m *Manager) LoginDevice(ctx context.Context, announce func(string)) error 
 	announce("Code: " + device.UserCode)
 	announce("Only continue if you started this sign-in from llm-proxy.")
 
+	// A missing or non-positive interval falls back to the RFC 8628 default
+	// instead of polling back-to-back for the whole window.
 	interval := time.Duration(float64(device.Interval) * float64(time.Second))
-	if interval < 0 {
-		interval = 0
+	if interval <= 0 {
+		interval = defaultDevicePollInterval
 	}
-	deadline := time.Now().Add(15 * time.Minute)
 	var authorization deviceTokenResponse
-poll:
-	for time.Now().Before(deadline) {
+	errExpired := errors.New("codex device authorization expired")
+	loop := devicelogin.Loop{Order: devicelogin.PollFirst, Interval: interval, Deadline: time.Now().Add(15 * time.Minute), Expired: errExpired}
+	if err := loop.Run(ctx, func(ctx context.Context) error {
 		status, err := m.doJSONStatus(ctx, http.MethodPost, issuer+"/api/accounts/deviceauth/token", map[string]string{
 			"device_auth_id": device.DeviceAuthID,
 			"user_code":      device.UserCode,
 		}, &authorization)
 		switch classifyDevicePoll(status, err) {
 		case deviceAuthorized:
-			break poll
+			return nil
 		case devicePending:
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(interval):
-			}
+			return devicelogin.ErrPending
 		default:
 			return fmt.Errorf("poll Codex device authorization: %w", err)
 		}
+	}); err != nil {
+		return err
 	}
-	// Leaving the loop at the deadline, or with an incomplete authorization,
-	// is the devicePending -> expired transition.
 	if authorization.AuthorizationCode == "" || authorization.CodeVerifier == "" {
-		return errors.New("codex device authorization expired")
+		return errors.New("codex device authorization omitted the authorization code or verifier")
 	}
 
 	values := url.Values{

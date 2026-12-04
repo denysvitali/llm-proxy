@@ -51,7 +51,7 @@ func TestLoginDevicePollsExchangesAndSaves(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/accounts/deviceauth/usercode":
-			writeTestJSON(w, map[string]any{"device_auth_id": "device-1", "user_code": "ABCD-EFGH", "interval": "0"})
+			writeTestJSON(w, map[string]any{"device_auth_id": "device-1", "user_code": "ABCD-EFGH", "interval": "0.01"})
 		case "/api/accounts/deviceauth/token":
 			if polls.Add(1) == 1 {
 				http.Error(w, "pending", http.StatusNotFound)

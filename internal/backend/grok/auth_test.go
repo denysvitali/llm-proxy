@@ -66,3 +66,12 @@ func TestManagerWithoutSessionExplainsWebLogin(t *testing.T) {
 		t.Fatalf("AccessToken error = %v, want dashboard sign-in guidance", err)
 	}
 }
+
+func TestDeviceExpiryDefaultsWhenMissing(t *testing.T) {
+	if got := deviceExpiry(0); got != 15*time.Minute {
+		t.Errorf("missing expires_in = %v, want 15m", got)
+	}
+	if got := deviceExpiry(600); got != 10*time.Minute {
+		t.Errorf("expires_in 600 = %v, want 10m", got)
+	}
+}

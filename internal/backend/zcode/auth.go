@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/denysvitali/llm-proxy/internal/backend/devicelogin"
 )
 
 const (
@@ -377,35 +379,43 @@ func (m *Manager) LoginDevice(ctx context.Context, announce func(string)) error 
 		}
 	}
 
-	for time.Now().Before(deadline) {
-		if err := waitForContext(ctx, interval); err != nil {
-			return err
-		}
-		var poll pollData
-		path := "/api/v1/oauth/cli/poll/" + url.PathEscape(init.FlowID)
-		if err := m.oauthJSON(ctx, http.MethodGet, path, pollToken, nil, &poll); err != nil {
-			return fmt.Errorf("poll ZCode OAuth: %w", err)
-		}
-		switch parseOAuthPollStatus(poll.Status) {
-		case oauthPollPending:
-			continue
-		case oauthPollRejected:
-			return errors.New("ZCode OAuth authorization was not completed")
-		case oauthPollReady:
-			if strings.TrimSpace(poll.Token) == "" {
-				return errors.New("ZCode OAuth response omitted the session token")
-			}
-			credentials := &Credentials{AccessToken: strings.TrimSpace(poll.Token)}
-			credentials.ExpiresAt, _ = jwtExpiration(credentials.AccessToken)
-			if err := m.Store.Save(credentials); err != nil {
-				return fmt.Errorf("save ZCode credentials: %w", err)
-			}
-			return nil
-		default:
-			return fmt.Errorf("ZCode OAuth returned unknown status %q", poll.Status)
-		}
+	loop := devicelogin.Loop{
+		Order:    devicelogin.WaitFirst,
+		Interval: interval,
+		Deadline: deadline,
+		Expired:  errors.New("ZCode OAuth authorization timed out"),
 	}
-	return errors.New("ZCode OAuth authorization timed out")
+	return loop.Run(ctx, func(ctx context.Context) error {
+		return m.pollOAuth(ctx, init.FlowID, pollToken)
+	})
+}
+
+// pollOAuth performs one CLI OAuth poll, storing the session token once the
+// flow is ready.
+func (m *Manager) pollOAuth(ctx context.Context, flowID, pollToken string) error {
+	var poll pollData
+	path := "/api/v1/oauth/cli/poll/" + url.PathEscape(flowID)
+	if err := m.oauthJSON(ctx, http.MethodGet, path, pollToken, nil, &poll); err != nil {
+		return fmt.Errorf("poll ZCode OAuth: %w", err)
+	}
+	switch parseOAuthPollStatus(poll.Status) {
+	case oauthPollPending:
+		return devicelogin.ErrPending
+	case oauthPollRejected:
+		return errors.New("ZCode OAuth authorization was not completed")
+	case oauthPollReady:
+		if strings.TrimSpace(poll.Token) == "" {
+			return errors.New("ZCode OAuth response omitted the session token")
+		}
+		credentials := &Credentials{AccessToken: strings.TrimSpace(poll.Token)}
+		credentials.ExpiresAt, _ = jwtExpiration(credentials.AccessToken)
+		if err := m.Store.Save(credentials); err != nil {
+			return fmt.Errorf("save ZCode credentials: %w", err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("ZCode OAuth returned unknown status %q", poll.Status)
+	}
 }
 
 func (m *Manager) oauthJSON(ctx context.Context, method, path, pollToken string, body, out any) error {
@@ -502,17 +512,6 @@ func validateAuthorizeURL(raw string) error {
 func announceLogin(announce func(string), message string) {
 	if announce != nil {
 		announce(message)
-	}
-}
-
-func waitForContext(ctx context.Context, duration time.Duration) error {
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
 }
 

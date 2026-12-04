@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/denysvitali/llm-proxy/internal/backend/devicelogin"
 )
 
 const (
@@ -345,27 +347,28 @@ func (m *Manager) LoginDevice(ctx context.Context, announce func(string)) error 
 	if interval < time.Second {
 		interval = 5 * time.Second
 	}
-	deadline := time.Now().Add(time.Duration(device.ExpiresIn * float64(time.Second)))
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(interval):
-		}
+	loop := devicelogin.Loop{
+		Order:    devicelogin.WaitFirst,
+		Interval: interval,
+		SlowDown: 5 * time.Second,
+		Deadline: time.Now().Add(deviceExpiry(device.ExpiresIn)),
+		Expired:  errors.New("xAI device authorization expired"),
+	}
+	return loop.Run(ctx, func(ctx context.Context) error {
 		var token Token
 		err := doForm(ctx, m.client(), d.TokenEndpoint, url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {device.DeviceCode}, "client_id": {ClientID}}, &token)
 		switch classifyDevicePoll(err) {
 		case devicePending:
+			return devicelogin.ErrPending
 		case deviceSlowDown:
-			interval += 5 * time.Second
+			return devicelogin.ErrSlowDown
 		case deviceAuthorized:
 			token.Issuer, token.ClientID = Issuer, ClientID
 			return m.Store.Save(&token)
 		default:
 			return err
 		}
-	}
-	return errors.New("xAI device authorization expired")
+	})
 }
 
 // ImportGrok imports the session format used by the Grok CLI.
@@ -447,4 +450,13 @@ func first(v, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// deviceExpiry bounds polling by the server's expires_in, or by 15 minutes
+// when it is missing or non-positive (instead of expiring before any poll).
+func deviceExpiry(expiresIn float64) time.Duration {
+	if expiresIn <= 0 {
+		return 15 * time.Minute
+	}
+	return time.Duration(expiresIn * float64(time.Second))
 }

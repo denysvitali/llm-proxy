@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
+	"github.com/denysvitali/llm-proxy/internal/backend/devicelogin"
 )
 
 const (
@@ -212,47 +213,54 @@ func (m *Manager) LoginDevice(ctx context.Context, announce func(string)) error 
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
-	deadline := time.Now().Add(time.Duration(device.ExpiresIn) * time.Second)
-	for time.Now().Before(deadline) {
-		pollParams := url.Values{
-			"grant_type":    {deviceGrant},
-			"client_id":     {clientID},
-			"code_verifier": {verifier},
-		}
-		if protocol == legacyUserCodeProtocol {
-			pollParams.Set("user_code", device.UserCode)
-		} else {
-			pollParams.Set("device_code", device.DeviceCode)
-		}
-		response, err := m.postForm(ctx, "/oauth2/token", pollParams)
-		var status struct {
-			Status string `json:"status"`
-		}
-		if err == nil {
-			_ = json.Unmarshal(response, &status)
-		}
-		switch classifyDevicePoll(status.Status, err) {
-		case devicePending:
-		case deviceSlowDown:
-			interval += 5 * time.Second
-		case deviceRejected:
-			return fmt.Errorf("MiniMax Code sign-in: %s", status.Status)
-		case deviceAuthorized:
-			credentials, decodeErr := credentialsFromToken(response, "")
-			if decodeErr != nil {
-				return decodeErr
-			}
-			return m.Store.Save(credentials)
-		default:
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(interval):
-		}
+	loop := devicelogin.Loop{
+		Order:    devicelogin.PollFirst,
+		Interval: interval,
+		SlowDown: 5 * time.Second,
+		Deadline: time.Now().Add(time.Duration(device.ExpiresIn) * time.Second),
+		Expired:  errors.New("MiniMax Code device authorization expired"),
 	}
-	return errors.New("MiniMax Code device authorization expired")
+	return loop.Run(ctx, func(ctx context.Context) error {
+		return m.pollDevice(ctx, device, protocol, verifier)
+	})
+}
+
+// pollDevice performs one token-endpoint poll, saving the session once the
+// sign-in is authorized.
+func (m *Manager) pollDevice(ctx context.Context, device deviceAuthorization, protocol deviceProtocol, verifier string) error {
+	pollParams := url.Values{
+		"grant_type":    {deviceGrant},
+		"client_id":     {clientID},
+		"code_verifier": {verifier},
+	}
+	if protocol == legacyUserCodeProtocol {
+		pollParams.Set("user_code", device.UserCode)
+	} else {
+		pollParams.Set("device_code", device.DeviceCode)
+	}
+	response, err := m.postForm(ctx, "/oauth2/token", pollParams)
+	var status struct {
+		Status string `json:"status"`
+	}
+	if err == nil {
+		_ = json.Unmarshal(response, &status)
+	}
+	switch classifyDevicePoll(status.Status, err) {
+	case devicePending:
+		return devicelogin.ErrPending
+	case deviceSlowDown:
+		return devicelogin.ErrSlowDown
+	case deviceRejected:
+		return fmt.Errorf("MiniMax Code sign-in: %s", status.Status)
+	case deviceAuthorized:
+		credentials, decodeErr := credentialsFromToken(response, "")
+		if decodeErr != nil {
+			return decodeErr
+		}
+		return m.Store.Save(credentials)
+	default:
+		return err
+	}
 }
 
 type oauthError string
