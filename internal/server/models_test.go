@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -331,5 +333,57 @@ func TestHandleModelsOpenAIEnvelopeUnchangedForOtherClients(t *testing.T) {
 		if _, ok := body["data"]; !ok {
 			t.Errorf("ua %q: response missing OpenAI \"data\" field", ua)
 		}
+	}
+}
+
+// testOpenAICatalogAndAlias checks that an OpenAI-compatible key backend at
+// apiPrefix discovers model, routes its qualified, bare, and alias IDs to the
+// upstream ID, and keeps the key out of the dashboard.
+func testOpenAICatalogAndAlias(t *testing.T, backendType, apiPrefix, model, alias string) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Error("missing catalog/inference authentication")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == apiPrefix+"/models" {
+			_, _ = fmt.Fprintf(w, `{"data":[{"id":%q}]}`, model)
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != apiPrefix+"/chat/completions" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		var got map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+		if got["model"] != model {
+			t.Errorf("upstream model = %v", got["model"])
+		}
+		_, _ = io.WriteString(w, `{"id":"chat-test","choices":[{"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}`)
+	}))
+	defer upstream.Close()
+	bc := config.BackendConfig{Type: backendType, BaseURL: upstream.URL + apiPrefix, APIKey: "test-token"}
+	c, err := backend.New(bc.Type, backend.Options{BaseURL: bc.BaseURL, APIKey: bc.APIKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t, []backend.Backend{c}, bc)
+	s.cfg.Routes = map[string]config.ModelRoute{alias: {Backend: backendType, Model: model}}
+	qualified := backendType + "/" + model
+	rec, list := getModels(t, s, "/v1/models")
+	if rec.Code != http.StatusOK || len(list.Data) != 1 || list.Data[0].ID != qualified {
+		t.Fatalf("model discovery: status %d, list %+v", rec.Code, list)
+	}
+	for _, id := range []string{qualified, model, alias} {
+		rec := postOpenAI(t, s, "/v1/chat/completions", fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"Hello"}]}`, id))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("route %s: status %d, body %s", id, rec.Code, rec.Body)
+		}
+	}
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), qualified) || strings.Contains(rec.Body.String(), "test-token") {
+		t.Fatalf("dashboard catalog: status %d, body %s", rec.Code, rec.Body)
 	}
 }

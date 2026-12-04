@@ -73,11 +73,21 @@ func TestPlanUsageSendsBalanceZCodeIdentity(t *testing.T) {
 }
 
 func TestPlanUsageAcceptsStringUnitValues(t *testing.T) {
+	plans := planUsageFromBody(t, `{"code":0,"data":{"plans":[{"plan_id":"start-plan","total_units":"3000000","used_units":"500"}]}}`)
+	if len(plans) != 1 || plans[0].TotalUnits != 3000000 || plans[0].UsedUnits != 500 {
+		t.Fatalf("plans = %+v", plans)
+	}
+}
+
+// planUsageFromBody reads plan usage from a signed-in manager whose billing
+// endpoint answers with body.
+func planUsageFromBody(t *testing.T, body string) []PlanUsage {
+	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":0,"data":{"plans":[{"plan_id":"start-plan","total_units":"3000000","used_units":"500"}]}}`))
+		_, _ = w.Write([]byte(body))
 	}))
-	defer upstream.Close()
+	t.Cleanup(upstream.Close)
 
 	manager := NewManager(filepath.Join(t.TempDir(), "zcode-auth.json"))
 	manager.Issuer = upstream.URL
@@ -89,9 +99,7 @@ func TestPlanUsageAcceptsStringUnitValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plans) != 1 || plans[0].TotalUnits != 3000000 || plans[0].UsedUnits != 500 {
-		t.Fatalf("plans = %+v", plans)
-	}
+	return plans
 }
 
 func TestPlanQuotaSendsBalanceRequestAndNormalizesBuckets(t *testing.T) {
@@ -214,22 +222,7 @@ func TestPlanBalanceJSONKeepsCallerProvidedCounters(t *testing.T) {
 }
 
 func TestPlanUsageSurfacesUnavailableEntitlement(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":0,"data":{"plans":[{"plan_id":"start-plan","kind":"unavailable","reason":"coding_plan_not_entitled"}]}}`))
-	}))
-	defer upstream.Close()
-
-	manager := NewManager(filepath.Join(t.TempDir(), "zcode-auth.json"))
-	manager.Issuer = upstream.URL
-	manager.HTTPClient = upstream.Client()
-	if err := manager.Store.Save(&Credentials{AccessToken: "test-zcode-jwt"}); err != nil {
-		t.Fatal(err)
-	}
-	plans, err := manager.PlanUsage(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	plans := planUsageFromBody(t, `{"code":0,"data":{"plans":[{"plan_id":"start-plan","kind":"unavailable","reason":"coding_plan_not_entitled"}]}}`)
 	if len(plans) != 1 || plans[0].Kind != "unavailable" || plans[0].Reason != "coding_plan_not_entitled" {
 		t.Fatalf("plans = %+v", plans)
 	}

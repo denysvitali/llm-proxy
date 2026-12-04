@@ -1,0 +1,10 @@
+version: "2"
+
+linters:
+  # standard set (errcheck, govet, ineffassign, staticcheck, unused) plus
+  # duplicate-code detection.
+  enable:
+    - dupl
+  settings:
+    dupl:
+      threshold: 150
