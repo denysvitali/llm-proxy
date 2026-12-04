@@ -7,6 +7,37 @@ import (
 	"slices"
 )
 
+// responsesOutputItemShape is the decoded shape of one buffered output item.
+type responsesOutputItemShape struct {
+	ID               string            `json:"id"`
+	Type             string            `json:"type"`
+	Role             string            `json:"role"`
+	Status           string            `json:"status"`
+	Content          []json.RawMessage `json:"content"`
+	Summary          []json.RawMessage `json:"summary"`
+	CallID           string            `json:"call_id"`
+	Namespace        string            `json:"namespace"`
+	Name             string            `json:"name"`
+	Arguments        *string           `json:"arguments"`
+	EncryptedContent json.RawMessage   `json:"encrypted_content"`
+	Phase            string            `json:"phase"`
+}
+
+// responsesOutputItemFields lists the fields each translatable output item
+// type may carry beyond id, type and status. Unknown types allow only those
+// and are rejected after the field and status checks.
+var responsesOutputItemFields = map[string][]string{
+	// phase ("commentary" or "final_answer", sent by the ChatGPT Codex
+	// endpoint) labels the message's role in the turn; the text itself
+	// is unchanged, so the label is dropped on translation.
+	"message": {"role", "content", "phase"},
+	// Opaque encrypted reasoning (the ChatGPT Codex endpoint returns it on
+	// every reasoning item, requested or not) cannot be carried to chat or
+	// Messages clients; like unsigned reasoning it is dropped, not fatal.
+	"reasoning":     {"summary", "content", "encrypted_content"},
+	"function_call": {"call_id", "name", "namespace", "arguments"},
+}
+
 // Buffered output validation is separate from stream decoding: announcements may
 // legitimately omit fields that must exist on a completed content block.
 func validateResponsesOutput(body []byte, status string) error {
@@ -17,90 +48,79 @@ func validateResponsesOutput(body []byte, status string) error {
 		return err
 	}
 	for i, raw := range response.Output {
-		var item struct {
-			ID               string            `json:"id"`
-			Type             string            `json:"type"`
-			Role             string            `json:"role"`
-			Status           string            `json:"status"`
-			Content          []json.RawMessage `json:"content"`
-			Summary          []json.RawMessage `json:"summary"`
-			CallID           string            `json:"call_id"`
-			Namespace        string            `json:"namespace"`
-			Name             string            `json:"name"`
-			Arguments        *string           `json:"arguments"`
-			EncryptedContent json.RawMessage   `json:"encrypted_content"`
-			Phase            string            `json:"phase"`
-		}
-		if err := decodeContentPart(raw, &item); err != nil {
-			return fmt.Errorf("unsupported upstream output item %d: %w", i, err)
-		}
-		// Opaque encrypted reasoning (the ChatGPT Codex endpoint returns it on
-		// every reasoning item, requested or not) cannot be carried to chat or
-		// Messages clients; like unsigned reasoning it is dropped, not fatal.
-		_ = item.EncryptedContent
-		allowed := []string{"id", "type", "status"}
-		switch item.Type {
-		case "message":
-			// phase ("commentary" or "final_answer", sent by the ChatGPT Codex
-			// endpoint) labels the message's role in the turn; the text itself
-			// is unchanged, so the label is dropped on translation.
-			allowed = append(allowed, "role", "content", "phase")
-		case "reasoning":
-			allowed = append(allowed, "summary", "content", "encrypted_content")
-		case "function_call":
-			allowed = append(allowed, "call_id", "name", "namespace", "arguments")
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
+		if err := validateResponsesOutputItem(i, raw, status); err != nil {
 			return err
 		}
-		for field := range fields {
-			if !slices.Contains(allowed, field) {
-				return fmt.Errorf("upstream %s output cannot represent field %q", item.Type, field)
-			}
+	}
+	return nil
+}
+
+func validateResponsesOutputItem(i int, raw json.RawMessage, status string) error {
+	var item responsesOutputItemShape
+	if err := decodeContentPart(raw, &item); err != nil {
+		return fmt.Errorf("unsupported upstream output item %d: %w", i, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	allowed := append([]string{"id", "type", "status"}, responsesOutputItemFields[item.Type]...)
+	for field := range fields {
+		if !slices.Contains(allowed, field) {
+			return fmt.Errorf("upstream %s output cannot represent field %q", item.Type, field)
 		}
-		switch item.Status {
-		case "", "completed":
-		case "incomplete":
-			if status != "incomplete" {
-				return fmt.Errorf("incomplete output item requires an incomplete response")
-			}
-		default:
-			return fmt.Errorf("upstream output item status %q is not terminal", item.Status)
+	}
+	switch item.Status {
+	case "", "completed":
+	case "incomplete":
+		if status != "incomplete" {
+			return fmt.Errorf("incomplete output item requires an incomplete response")
 		}
-		switch item.Type {
-		case "message":
-			if item.Role != "" && item.Role != "assistant" {
-				return fmt.Errorf("unsupported upstream output role %q", item.Role)
-			}
-			if item.Content == nil {
-				return fmt.Errorf("upstream message output requires a content array")
-			}
-			for _, part := range item.Content {
-				if err := validateResponsesOutputPart(part, false, false); err != nil {
-					return err
-				}
-			}
-		case "reasoning":
-			for _, part := range item.Summary {
-				if err := validateResponsesOutputPart(part, true, true); err != nil {
-					return err
-				}
-			}
-			for _, part := range item.Content {
-				if err := validateResponsesOutputPart(part, true, false); err != nil {
-					return err
-				}
-			}
-		case "function_call":
-			if item.Name == "" || item.Arguments == nil {
-				return fmt.Errorf("upstream function call requires name and string arguments")
-			}
-			if item.Namespace != "" {
-				return fmt.Errorf("namespaced Responses output requires a native route")
-			}
-		default:
-			return fmt.Errorf("upstream Responses output type %q requires a native route", item.Type)
+	default:
+		return fmt.Errorf("upstream output item status %q is not terminal", item.Status)
+	}
+	switch item.Type {
+	case "message":
+		return validateResponsesMessageItem(item)
+	case "reasoning":
+		return validateResponsesReasoningItem(item)
+	case "function_call":
+		if item.Name == "" || item.Arguments == nil {
+			return fmt.Errorf("upstream function call requires name and string arguments")
+		}
+		if item.Namespace != "" {
+			return fmt.Errorf("namespaced Responses output requires a native route")
+		}
+		return nil
+	default:
+		return fmt.Errorf("upstream Responses output type %q requires a native route", item.Type)
+	}
+}
+
+func validateResponsesMessageItem(item responsesOutputItemShape) error {
+	if item.Role != "" && item.Role != "assistant" {
+		return fmt.Errorf("unsupported upstream output role %q", item.Role)
+	}
+	if item.Content == nil {
+		return fmt.Errorf("upstream message output requires a content array")
+	}
+	for _, part := range item.Content {
+		if err := validateResponsesOutputPart(part, false, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateResponsesReasoningItem(item responsesOutputItemShape) error {
+	for _, part := range item.Summary {
+		if err := validateResponsesOutputPart(part, true, true); err != nil {
+			return err
+		}
+	}
+	for _, part := range item.Content {
+		if err := validateResponsesOutputPart(part, true, false); err != nil {
+			return err
 		}
 	}
 	return nil

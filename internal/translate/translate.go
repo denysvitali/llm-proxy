@@ -262,84 +262,122 @@ func translateMessage(message AnthropicMessage) ([]openAIMessage, error) {
 		// Only replayed thinking, which was dropped; the turn adds nothing.
 		return nil, nil
 	}
-	var messages []openAIMessage
-	var parts []any
-	var calls []openAIToolCall
-	var deferredImages []map[string]any
-	flush := func() {
-		if len(parts) == 0 && len(calls) == 0 {
-			return
-		}
-		msg := openAIMessage{Role: role, ToolCalls: calls}
-		if parts != nil {
-			msg.Content = parts
-		}
-		messages = append(messages, msg)
-		parts, calls = nil, nil
-	}
+	builder := chatMessageBuilder{role: role}
 	for _, block := range blocks {
-		switch block.Type {
-		case "text", "image", "file":
-			if len(calls) > 0 {
-				return nil, fmt.Errorf("chat cannot preserve content following tool_use within an assistant message")
-			}
-			if block.Type == "text" {
-				if role == "assistant" && block.Text == "" {
-					continue // replayed empty answer; see the plain-string case
-				}
-				parts = append(parts, map[string]any{"type": "text", "text": block.Text})
-			} else if block.Type == "file" {
-				if role != "user" {
-					return nil, fmt.Errorf("chat cannot represent assistant documents")
-				}
-				parts = append(parts, chatFilePart(block))
-			} else {
-				if role != "user" {
-					return nil, fmt.Errorf("chat cannot represent assistant images")
-				}
-				url, err := anthropicImageURL(block.Source)
-				if err != nil {
-					return nil, err
-				}
-				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": url}})
-			}
-		case "tool_use":
-			if role != "assistant" {
-				return nil, fmt.Errorf("tool_use requires an assistant message")
-			}
-			call := openAIToolCall{ID: block.ID, Type: "function"}
-			call.Function.Name = block.Name
-			call.Function.Arguments, err = compactJSON(block.Input)
-			if err != nil {
-				return nil, err
-			}
-			calls = append(calls, call)
-		case "tool_result":
-			if role != "user" {
-				return nil, fmt.Errorf("tool_result requires a user message")
-			}
-			flush()
-			output, images, err := anthropicChatToolOutput(block)
-			if err != nil {
-				return nil, err
-			}
-			messages = append(messages, openAIMessage{Role: "tool", ToolCallID: block.ToolUseID, Content: output})
-			deferredImages = append(deferredImages, images...)
+		if err := builder.add(block); err != nil {
+			return nil, err
 		}
 	}
+	return builder.finish(), nil
+}
+
+// chatMessageBuilder splits one Anthropic message's blocks into Chat
+// messages: content and tool calls accumulate into a pending message of the
+// original role, and each tool_result becomes its own tool message.
+type chatMessageBuilder struct {
+	role           string
+	messages       []openAIMessage
+	parts          []any
+	calls          []openAIToolCall
+	deferredImages []map[string]any
+}
+
+func (b *chatMessageBuilder) add(block anthropicBlock) error {
+	switch block.Type {
+	case "text", "image", "file":
+		return b.addContent(block)
+	case "tool_use":
+		return b.addToolUse(block)
+	case "tool_result":
+		return b.addToolResult(block)
+	}
+	return nil
+}
+
+func (b *chatMessageBuilder) addContent(block anthropicBlock) error {
+	if len(b.calls) > 0 {
+		return fmt.Errorf("chat cannot preserve content following tool_use within an assistant message")
+	}
+	switch block.Type {
+	case "text":
+		if b.role == "assistant" && block.Text == "" {
+			return nil // replayed empty answer; see the plain-string case
+		}
+		b.parts = append(b.parts, map[string]any{"type": "text", "text": block.Text})
+	case "file":
+		if b.role != "user" {
+			return fmt.Errorf("chat cannot represent assistant documents")
+		}
+		b.parts = append(b.parts, chatFilePart(block))
+	default:
+		if b.role != "user" {
+			return fmt.Errorf("chat cannot represent assistant images")
+		}
+		url, err := anthropicImageURL(block.Source)
+		if err != nil {
+			return err
+		}
+		b.parts = append(b.parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": url}})
+	}
+	return nil
+}
+
+func (b *chatMessageBuilder) addToolUse(block anthropicBlock) error {
+	if b.role != "assistant" {
+		return fmt.Errorf("tool_use requires an assistant message")
+	}
+	call := openAIToolCall{ID: block.ID, Type: "function"}
+	call.Function.Name = block.Name
+	arguments, err := compactJSON(block.Input)
+	if err != nil {
+		return err
+	}
+	call.Function.Arguments = arguments
+	b.calls = append(b.calls, call)
+	return nil
+}
+
+func (b *chatMessageBuilder) addToolResult(block anthropicBlock) error {
+	if b.role != "user" {
+		return fmt.Errorf("tool_result requires a user message")
+	}
+	b.flush()
+	output, images, err := anthropicChatToolOutput(block)
+	if err != nil {
+		return err
+	}
+	b.messages = append(b.messages, openAIMessage{Role: "tool", ToolCallID: block.ToolUseID, Content: output})
+	b.deferredImages = append(b.deferredImages, images...)
+	return nil
+}
+
+// flush emits the pending content and tool calls as one message.
+func (b *chatMessageBuilder) flush() {
+	if len(b.parts) == 0 && len(b.calls) == 0 {
+		return
+	}
+	msg := openAIMessage{Role: b.role, ToolCalls: b.calls}
+	if b.parts != nil {
+		msg.Content = b.parts
+	}
+	b.messages = append(b.messages, msg)
+	b.parts, b.calls = nil, nil
+}
+
+func (b *chatMessageBuilder) finish() []openAIMessage {
 	// Tool-result images go in one user message after every tool message of
 	// the turn (parallel results must stay contiguous), ahead of any text the
 	// client sent alongside them.
-	if len(deferredImages) > 0 {
-		trailing := parts
-		parts = make([]any, 0, len(deferredImages)+len(trailing))
-		for _, image := range deferredImages {
-			parts = append(parts, image)
+	if len(b.deferredImages) > 0 {
+		trailing := b.parts
+		b.parts = make([]any, 0, len(b.deferredImages)+len(trailing))
+		for _, image := range b.deferredImages {
+			b.parts = append(b.parts, image)
 		}
-		parts = append(parts, trailing...)
+		b.parts = append(b.parts, trailing...)
 	}
-	flush()
-	return messages, nil
+	b.flush()
+	return b.messages
 }
 
 // sanitizeSchema validates the schema envelope without changing its meaning.

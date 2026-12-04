@@ -69,121 +69,150 @@ func ChatToAnthropic(body []byte, model string) ([]byte, error) {
 		converted.MaxTokens = defaultMaxTokens
 	}
 
-	// Tool results queue here so consecutive "tool" messages share one user
-	// turn, mirroring how Anthropic carries them inside a single message.
-	var toolResults []anthropicBlock
-	flushToolResults := func() {
-		if len(toolResults) == 0 {
-			return
-		}
-		converted.Messages = append(converted.Messages, AnthropicMessage{
-			Role:    "user",
-			Content: mustMarshal(toolResults),
-		})
-		toolResults = nil
-	}
-
-	conversationStarted := false
+	conversation := chatToAnthropicConversation{}
 	for i, message := range chat.Messages {
-		if isPromptRole(message.Role) {
-			var err error
-			if conversationStarted {
-				flushToolResults()
-				var msg AnthropicMessage
-				if msg, err = anthropicSystemMessage(message.Content, "text"); err != nil {
-					return nil, fmt.Errorf("message %d: %w", i, err)
-				}
-				converted.Messages = append(converted.Messages, msg)
-				continue
-			}
-			converted.System, err = appendAnthropicInstruction(converted.System, message.Content, "text")
-			if err != nil {
-				return nil, fmt.Errorf("message %d: %w", i, err)
-			}
-			continue
-		}
-		conversationStarted = true
-		switch message.Role {
-		case "assistant":
-			flushToolResults()
-			var blocks []anthropicBlock
-			if len(message.Content) != 0 && strings.TrimSpace(string(message.Content)) != "null" {
-				var err error
-				blocks, err = openAIContentToAnthropic(message.Content, false, false)
-				if err != nil {
-					return nil, fmt.Errorf("message %d: %w", i, err)
-				}
-			} else if len(message.ToolCalls) == 0 {
-				return nil, fmt.Errorf("message %d: assistant requires content or tool calls", i)
-			}
-			for _, call := range message.ToolCalls {
-				input, err := argumentsJSON(call.Function.Arguments)
-				if err != nil {
-					return nil, err
-				}
-				blocks = append(blocks, anthropicBlock{
-					Type:  "tool_use",
-					ID:    call.ID,
-					Name:  canonicalToolName(call.Function.Name),
-					Input: input,
-				})
-			}
-			if len(blocks) == 0 {
-				return nil, fmt.Errorf("message %d: empty content array cannot form a Messages turn", i)
-			}
-			converted.Messages = append(converted.Messages, AnthropicMessage{
-				Role:    "assistant",
-				Content: mustMarshal(blocks),
-			})
-		case "tool":
-			content, err := openAIToolResultToAnthropic(message.Content, false)
-			if err != nil {
-				return nil, fmt.Errorf("message %d: tool result: %w", i, err)
-			}
-			toolResults = append(toolResults, anthropicBlock{
-				Type:      "tool_result",
-				ToolUseID: message.ToolCallID,
-				Content:   content,
-			})
-		case "user":
-			flushToolResults()
-			blocks, err := openAIContentToAnthropic(message.Content, false, true)
-			if err != nil {
-				return nil, fmt.Errorf("message %d: %w", i, err)
-			}
-			if len(blocks) == 0 {
-				return nil, fmt.Errorf("message %d: empty content array cannot form a Messages turn", i)
-			}
-			converted.Messages = append(converted.Messages, AnthropicMessage{
-				Role:    "user",
-				Content: mustMarshal(blocks),
-			})
-		default:
-			return nil, fmt.Errorf("message %d: unsupported role %q", i, message.Role)
-		}
-	}
-	flushToolResults()
-
-	for _, tool := range chat.Tools {
-		// strict is dropped: see the note in responses_anthropic.go — the
-		// annotation has no Messages counterpart and false is already default.
-		_ = tool.Function.Strict
-		if tool.Function.Name == "" {
-			continue
-		}
-		schema, err := sanitizeSchema(tool.Function.Parameters)
-		if err != nil {
+		if err := conversation.add(i, message); err != nil {
 			return nil, err
 		}
-		converted.Tools = append(converted.Tools, AnthropicTool{
-			Name:        tool.Function.Name,
-			Description: tool.Function.Description,
-			InputSchema: schema,
-		})
+	}
+	conversation.flushToolResults()
+	converted.System = conversation.system
+	converted.Messages = conversation.messages
+
+	converted.Tools, err = chatToolsToAnthropic(chat.Tools)
+	if err != nil {
+		return nil, err
 	}
 	converted.ToolChoice = chatToolChoiceToAnthropic(chat.ToolChoice)
 
 	return marshalWithOpenAIControls(converted, controls)
+}
+
+// chatToAnthropicConversation accumulates Chat messages as a Messages system
+// prompt and turn list. Leading system/developer messages build the system
+// prompt; once the conversation starts they become in-place system messages.
+type chatToAnthropicConversation struct {
+	system   any
+	messages []AnthropicMessage
+	// Tool results queue here so consecutive "tool" messages share one user
+	// turn, mirroring how Anthropic carries them inside a single message.
+	toolResults []anthropicBlock
+	started     bool
+}
+
+func (c *chatToAnthropicConversation) flushToolResults() {
+	if len(c.toolResults) == 0 {
+		return
+	}
+	c.messages = append(c.messages, AnthropicMessage{
+		Role:    "user",
+		Content: mustMarshal(c.toolResults),
+	})
+	c.toolResults = nil
+}
+
+func (c *chatToAnthropicConversation) add(i int, message chatMessageIn) error {
+	if isPromptRole(message.Role) {
+		return c.addPrompt(i, message)
+	}
+	c.started = true
+	switch message.Role {
+	case "assistant":
+		return c.addAssistant(i, message)
+	case "tool":
+		content, err := openAIToolResultToAnthropic(message.Content, false)
+		if err != nil {
+			return fmt.Errorf("message %d: tool result: %w", i, err)
+		}
+		c.toolResults = append(c.toolResults, anthropicBlock{
+			Type:      "tool_result",
+			ToolUseID: message.ToolCallID,
+			Content:   content,
+		})
+		return nil
+	case "user":
+		c.flushToolResults()
+		blocks, err := openAIContentToAnthropic(message.Content, false, true)
+		if err != nil {
+			return fmt.Errorf("message %d: %w", i, err)
+		}
+		return c.appendTurn(i, "user", blocks)
+	default:
+		return fmt.Errorf("message %d: unsupported role %q", i, message.Role)
+	}
+}
+
+func (c *chatToAnthropicConversation) addPrompt(i int, message chatMessageIn) error {
+	if !c.started {
+		system, err := appendAnthropicInstruction(c.system, message.Content, "text")
+		if err != nil {
+			return fmt.Errorf("message %d: %w", i, err)
+		}
+		c.system = system
+		return nil
+	}
+	c.flushToolResults()
+	msg, err := anthropicSystemMessage(message.Content, "text")
+	if err != nil {
+		return fmt.Errorf("message %d: %w", i, err)
+	}
+	c.messages = append(c.messages, msg)
+	return nil
+}
+
+func (c *chatToAnthropicConversation) addAssistant(i int, message chatMessageIn) error {
+	c.flushToolResults()
+	var blocks []anthropicBlock
+	if len(message.Content) != 0 && strings.TrimSpace(string(message.Content)) != "null" {
+		var err error
+		blocks, err = openAIContentToAnthropic(message.Content, false, false)
+		if err != nil {
+			return fmt.Errorf("message %d: %w", i, err)
+		}
+	} else if len(message.ToolCalls) == 0 {
+		return fmt.Errorf("message %d: assistant requires content or tool calls", i)
+	}
+	for _, call := range message.ToolCalls {
+		input, err := argumentsJSON(call.Function.Arguments)
+		if err != nil {
+			return err
+		}
+		blocks = append(blocks, anthropicBlock{
+			Type:  "tool_use",
+			ID:    call.ID,
+			Name:  canonicalToolName(call.Function.Name),
+			Input: input,
+		})
+	}
+	return c.appendTurn(i, "assistant", blocks)
+}
+
+func (c *chatToAnthropicConversation) appendTurn(i int, role string, blocks []anthropicBlock) error {
+	if len(blocks) == 0 {
+		return fmt.Errorf("message %d: empty content array cannot form a Messages turn", i)
+	}
+	c.messages = append(c.messages, AnthropicMessage{
+		Role:    role,
+		Content: mustMarshal(blocks),
+	})
+	return nil
+}
+
+// chatToolsToAnthropic converts function tools to Messages tools. strict is
+// dropped: see responsesToolsToAnthropic — the annotation has no Messages
+// counterpart and false is already default.
+func chatToolsToAnthropic(tools []openAITool) ([]AnthropicTool, error) {
+	var converted []AnthropicTool
+	for _, tool := range tools {
+		next, ok, err := anthropicToolFromFunction(tool.Function.Name, tool.Function.Description, tool.Function.Parameters)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			converted = append(converted, next)
+		}
+	}
+	return converted, nil
 }
 
 // imageBlock converts an image reference into an Anthropic image block:

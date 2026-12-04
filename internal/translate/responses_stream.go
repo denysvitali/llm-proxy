@@ -171,52 +171,7 @@ func NewResponsesStreamWriter(writer io.Writer, flush func(), model string, incl
 // Consume reads the upstream SSE stream to completion, emitting Anthropic
 // events as it goes.
 func (s *ResponsesStreamWriter) Consume(body io.Reader) error {
-	err := scanSSE(body, func(payload []byte) (bool, error) {
-		if string(payload) == "[DONE]" {
-			return false, errors.New("responses stream requires a terminal response event")
-		}
-		var event responsesEvent
-		if err := json.Unmarshal(payload, &event); err != nil {
-			return false, fmt.Errorf("invalid upstream Responses event: %w", err)
-		}
-		if event.Type == "response.failed" || event.Type == "error" {
-			s.failure = ResponsesFailure(payload)
-			return true, nil
-		}
-		if event.Response != nil {
-			if err := validateResponsesUsage(event.Response.Usage); err != nil {
-				return false, err
-			}
-		}
-		if s.includeThinking {
-			if (event.Type == "response.reasoning_summary_text.delta" || event.Type == "response.reasoning_text.delta") && event.Delta != "" {
-				return false, errUnsignedThinking
-			}
-			if event.Item != nil && event.Item.Type == "reasoning" && reasoningText(event.Item.Summary, event.Item.Content) != "" {
-				return false, errUnsignedThinking
-			}
-			if event.Response != nil {
-				for _, item := range event.Response.Output {
-					if item.Type == "reasoning" && reasoningText(item.Summary, item.Content) != "" {
-						return false, errUnsignedThinking
-					}
-				}
-			}
-		}
-		frames, err := s.state.consume(event)
-		if err != nil {
-			return false, err
-		}
-		terminal := false
-		for _, frame := range frames {
-			terminal = s.consumeEvent(frame)
-			if s.writeErr != nil {
-				return false, s.writeErr
-			}
-		}
-		return terminal, nil
-	})
-	if err != nil {
+	if err := scanSSE(body, s.consumePayload); err != nil {
 		// The upstream broke mid-stream; leave the response unfinished so the
 		// caller can end it with an explicit failure instead of a
 		// "completed" envelope that hides the truncation.
@@ -232,6 +187,62 @@ func (s *ResponsesStreamWriter) Consume(body io.Reader) error {
 		return errors.New("upstream stream ended without completing the response")
 	}
 	return errors.New("upstream ended the stream without emitting any events")
+}
+
+// consumePayload handles one upstream SSE payload and reports whether the
+// stream is terminal.
+func (s *ResponsesStreamWriter) consumePayload(payload []byte) (bool, error) {
+	if string(payload) == "[DONE]" {
+		return false, errors.New("responses stream requires a terminal response event")
+	}
+	var event responsesEvent
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return false, fmt.Errorf("invalid upstream Responses event: %w", err)
+	}
+	if event.Type == "response.failed" || event.Type == "error" {
+		s.failure = ResponsesFailure(payload)
+		return true, nil
+	}
+	if event.Response != nil {
+		if err := validateResponsesUsage(event.Response.Usage); err != nil {
+			return false, err
+		}
+	}
+	if s.includeThinking && responsesEventCarriesReasoning(event) {
+		return false, errUnsignedThinking
+	}
+	frames, err := s.state.consume(event)
+	if err != nil {
+		return false, err
+	}
+	terminal := false
+	for _, frame := range frames {
+		terminal = s.consumeEvent(frame)
+		if s.writeErr != nil {
+			return false, s.writeErr
+		}
+	}
+	return terminal, nil
+}
+
+// responsesEventCarriesReasoning reports whether an event carries reasoning
+// text, which cannot become an Anthropic thinking block without a signature.
+func responsesEventCarriesReasoning(event responsesEvent) bool {
+	if (event.Type == "response.reasoning_summary_text.delta" || event.Type == "response.reasoning_text.delta") && event.Delta != "" {
+		return true
+	}
+	if event.Item != nil && event.Item.Type == "reasoning" && reasoningText(event.Item.Summary, event.Item.Content) != "" {
+		return true
+	}
+	if event.Response == nil {
+		return false
+	}
+	for _, item := range event.Response.Output {
+		if item.Type == "reasoning" && reasoningText(item.Summary, item.Content) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // consumeEvent handles one upstream event and reports whether the stream is

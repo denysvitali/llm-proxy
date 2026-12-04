@@ -82,37 +82,8 @@ func FromOpenAI(body []byte, model string, includeThinking bool) ([]byte, error)
 
 	if len(response.Choices) > 0 {
 		choice := response.Choices[0]
-		if err := validateChatFinish(choice.FinishReason); err != nil {
+		if err := appendChatChoiceToAnthropic(&out, choice.FinishReason, choice.Message, includeThinking); err != nil {
 			return nil, err
-		}
-		if includeThinking && choice.Message.ReasoningContent != "" {
-			return nil, errUnsignedThinking
-		}
-		if choice.Message.ContentPresent {
-			out.Content = append(out.Content, map[string]any{"type": "text", "text": choice.Message.Content})
-		}
-		if choice.Message.Refusal != nil && *choice.Message.Refusal != "" {
-			out.Content = append(out.Content, map[string]any{"type": "text", "text": *choice.Message.Refusal})
-		}
-		ids := responseCallIDs{}
-		for _, call := range choice.Message.ToolCalls {
-			id, err := ids.resolve(call.ID, "toolu_")
-			if err != nil {
-				return nil, err
-			}
-			call.ID = id
-			block, err := toolUseBlock(call)
-			if err != nil {
-				return nil, err
-			}
-			out.Content = append(out.Content, block)
-		}
-		if reason := stopReason(choice.FinishReason); reason != "" {
-			out.StopReason = &reason
-		}
-		if choice.Message.Refusal != nil && *choice.Message.Refusal != "" {
-			reason := "refusal"
-			out.StopReason = &reason
 		}
 	}
 	if budgetSpent {
@@ -124,6 +95,45 @@ func FromOpenAI(body []byte, model string, includeThinking bool) ([]byte, error)
 	}
 
 	return json.Marshal(out)
+}
+
+// appendChatChoiceToAnthropic renders a chat choice's text, refusal and tool
+// calls as Messages content blocks and sets the matching stop reason.
+func appendChatChoiceToAnthropic(out *AnthropicMessageOut, finishReason string, message openAIMessageOut, includeThinking bool) error {
+	if err := validateChatFinish(finishReason); err != nil {
+		return err
+	}
+	if includeThinking && message.ReasoningContent != "" {
+		return errUnsignedThinking
+	}
+	if message.ContentPresent {
+		out.Content = append(out.Content, map[string]any{"type": "text", "text": message.Content})
+	}
+	refused := message.Refusal != nil && *message.Refusal != ""
+	if refused {
+		out.Content = append(out.Content, map[string]any{"type": "text", "text": *message.Refusal})
+	}
+	ids := responseCallIDs{}
+	for _, call := range message.ToolCalls {
+		id, err := ids.resolve(call.ID, "toolu_")
+		if err != nil {
+			return err
+		}
+		call.ID = id
+		block, err := toolUseBlock(call)
+		if err != nil {
+			return err
+		}
+		out.Content = append(out.Content, block)
+	}
+	if reason := stopReason(finishReason); reason != "" {
+		out.StopReason = &reason
+	}
+	if refused {
+		reason := "refusal"
+		out.StopReason = &reason
+	}
+	return nil
 }
 
 func toolUseBlock(call openAIToolCall) (map[string]any, error) {

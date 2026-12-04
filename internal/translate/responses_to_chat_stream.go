@@ -497,6 +497,24 @@ func toolRestarts(existingID, existingName, existingNamespace, callID, callName,
 }
 
 func (s *ResponsesStreamFromChatWriter) consumeChunk(chunk chatChunk) error {
+	if err := s.validateChunk(chunk); err != nil {
+		return err
+	}
+	for _, choice := range chunk.Choices {
+		if err := s.applyChoice(choice); err != nil {
+			return err
+		}
+	}
+	if chunk.Usage != nil {
+		s.stream.usage = chatUsageToResponses(*chunk.Usage)
+	}
+	return s.stream.writeErr
+}
+
+// validateChunk rejects a chunk before any of it is emitted: bad usage, more
+// than one choice, an unknown finish reason, or a tool delta that contradicts
+// the call open at its index.
+func (s *ResponsesStreamFromChatWriter) validateChunk(chunk chatChunk) error {
 	if chunk.Usage != nil {
 		if err := validateChatUsage(*chunk.Usage); err != nil {
 			return err
@@ -512,82 +530,98 @@ func (s *ResponsesStreamFromChatWriter) consumeChunk(chunk chatChunk) error {
 			}
 		}
 		for _, call := range choice.Delta.ToolCalls {
-			if call.Index < 0 {
-				return errors.New("upstream tool index must be non-negative")
-			}
-			name, namespace := restoreResponsesToolName(call.Function.Name, s.namespaces)
-			tool := s.openTool(call.Index)
-			if tool == nil {
-				if call.Function.Name == "" {
-					return errors.New("upstream tool arguments require a named call before deltas")
-				}
-				continue
-			}
-			if toolRestarts(tool.callID, tool.name, tool.namespace, call.ID, name, namespace) {
-				continue
-			}
-			if call.ID != "" && tool.callID != call.ID {
-				return errors.New("upstream changed tool identity at an existing index")
-			}
-			if call.Function.Name != "" && (tool.name != name || tool.namespace != namespace) {
-				return errors.New("upstream changed tool identity at an existing index")
+			if err := s.validateToolDelta(call); err != nil {
+				return err
 			}
 		}
 	}
-	for _, choice := range chunk.Choices {
-		delta := choice.Delta
-		if delta.ReasoningContent != "" && s.stream.openItem("reasoning") {
-			s.stream.appendReasoning(delta.ReasoningContent)
+	return nil
+}
+
+// validateToolDelta checks one tool call delta against the call open at its
+// upstream index. A delta that restarts the index is legal (see toolRestarts).
+func (s *ResponsesStreamFromChatWriter) validateToolDelta(call chatChunkToolCall) error {
+	if call.Index < 0 {
+		return errors.New("upstream tool index must be non-negative")
+	}
+	name, namespace := restoreResponsesToolName(call.Function.Name, s.namespaces)
+	tool := s.openTool(call.Index)
+	if tool == nil {
+		if call.Function.Name == "" {
+			return errors.New("upstream tool arguments require a named call before deltas")
 		}
-		// Some upstreams (WorkBuddy) attach empty content/refusal strings to
-		// every reasoning delta; opening items for them would interleave empty
-		// messages between reasoning fragments.
-		if delta.Content != nil && *delta.Content == "" {
-			s.content.sawEmpty()
-			s.stream.ensureCreated()
-		} else if delta.Content != nil && s.stream.openItem("message") {
-			s.content.sawText()
-			s.stream.appendText(*delta.Content)
-		}
-		if delta.Refusal != nil && *delta.Refusal != "" && s.stream.openItem("refusal") {
-			s.stream.appendText(*delta.Refusal)
-		}
-		for _, call := range delta.ToolCalls {
-			tool := s.openTool(call.Index)
-			if tool != nil {
-				name, namespace := restoreResponsesToolName(call.Function.Name, s.namespaces)
-				if toolRestarts(tool.callID, tool.name, tool.namespace, call.ID, name, namespace) {
-					s.stream.closeResponseItem(tool)
-					tool = nil
-				}
-			}
-			if tool == nil {
-				id, err := s.callIDs.resolve(call.ID, "")
-				if err != nil {
-					return err
-				}
-				name, namespace := restoreResponsesToolName(call.Function.Name, s.namespaces)
-				s.stream.closeItem()
-				tool = s.stream.addItem("function_call", id, name, namespace)
-				s.tools[call.Index] = append(s.tools[call.Index], tool)
-			}
-			if call.Function.Arguments != "" {
-				s.stream.appendItemArgs(tool, call.Function.Arguments)
-			}
-		}
-		if choice.FinishReason != nil {
-			switch *choice.FinishReason {
-			case "length":
-				s.stream.incomplete, s.stream.reason = true, "max_output_tokens"
-			case "content_filter":
-				s.stream.incomplete, s.stream.reason = true, "content_filter"
-			}
+		return nil
+	}
+	if toolRestarts(tool.callID, tool.name, tool.namespace, call.ID, name, namespace) {
+		return nil
+	}
+	if call.ID != "" && tool.callID != call.ID {
+		return errors.New("upstream changed tool identity at an existing index")
+	}
+	if call.Function.Name != "" && (tool.name != name || tool.namespace != namespace) {
+		return errors.New("upstream changed tool identity at an existing index")
+	}
+	return nil
+}
+
+// applyChoice emits one validated choice delta: reasoning, then content, then
+// refusal, then tool calls, then the finish reason.
+func (s *ResponsesStreamFromChatWriter) applyChoice(choice chatChunkChoice) error {
+	delta := choice.Delta
+	if delta.ReasoningContent != "" && s.stream.openItem("reasoning") {
+		s.stream.appendReasoning(delta.ReasoningContent)
+	}
+	// Some upstreams (WorkBuddy) attach empty content/refusal strings to
+	// every reasoning delta; opening items for them would interleave empty
+	// messages between reasoning fragments.
+	if delta.Content != nil && *delta.Content == "" {
+		s.content.sawEmpty()
+		s.stream.ensureCreated()
+	} else if delta.Content != nil && s.stream.openItem("message") {
+		s.content.sawText()
+		s.stream.appendText(*delta.Content)
+	}
+	if delta.Refusal != nil && *delta.Refusal != "" && s.stream.openItem("refusal") {
+		s.stream.appendText(*delta.Refusal)
+	}
+	for _, call := range delta.ToolCalls {
+		if err := s.applyToolDelta(call); err != nil {
+			return err
 		}
 	}
-	if chunk.Usage != nil {
-		s.stream.usage = chatUsageToResponses(*chunk.Usage)
+	if choice.FinishReason != nil {
+		switch *choice.FinishReason {
+		case "length":
+			s.stream.incomplete, s.stream.reason = true, "max_output_tokens"
+		case "content_filter":
+			s.stream.incomplete, s.stream.reason = true, "content_filter"
+		}
 	}
-	return s.stream.writeErr
+	return nil
+}
+
+// applyToolDelta appends a tool call delta to the call open at its index,
+// closing it and opening a new function_call item when the delta restarts it.
+func (s *ResponsesStreamFromChatWriter) applyToolDelta(call chatChunkToolCall) error {
+	name, namespace := restoreResponsesToolName(call.Function.Name, s.namespaces)
+	tool := s.openTool(call.Index)
+	if tool != nil && toolRestarts(tool.callID, tool.name, tool.namespace, call.ID, name, namespace) {
+		s.stream.closeResponseItem(tool)
+		tool = nil
+	}
+	if tool == nil {
+		id, err := s.callIDs.resolve(call.ID, "")
+		if err != nil {
+			return err
+		}
+		s.stream.closeItem()
+		tool = s.stream.addItem("function_call", id, name, namespace)
+		s.tools[call.Index] = append(s.tools[call.Index], tool)
+	}
+	if call.Function.Arguments != "" {
+		s.stream.appendItemArgs(tool, call.Function.Arguments)
+	}
+	return nil
 }
 
 func chatChunkError(raw json.RawMessage) error {

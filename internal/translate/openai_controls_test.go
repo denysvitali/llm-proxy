@@ -132,3 +132,13 @@ func TestTranslatedControlBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsupportedOpenAIControlErrorIsDeterministic(t *testing.T) {
+	body := []byte(`{"zeta":1,"alpha":1,"mid":1}`)
+	for range 20 {
+		_, err := translatedOpenAIControls(body, "openai-chat", "anthropic")
+		if err == nil || !strings.HasPrefix(err.Error(), "alpha ") {
+			t.Fatalf("err = %v, want the alphabetically first field", err)
+		}
+	}
+}

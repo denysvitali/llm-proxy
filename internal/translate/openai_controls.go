@@ -4,7 +4,69 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 )
+
+// openAIControlSources lists every top-level field a translated OpenAI request
+// may carry and the inbound dialect allowed to send it ("" means either).
+// Any other non-null field is rejected as unrepresentable.
+var openAIControlSources = map[string]string{
+	"model": "", "temperature": "", "top_p": "", "stream": "", "tools": "", "tool_choice": "",
+	"parallel_tool_calls": "", "store": "", "metadata": "", "user": "", "safety_identifier": "",
+	"service_tier": "", "prompt_cache_key": "", "prompt_cache_retention": "",
+	// Responses annotations that shape only the response or telemetry
+	// (Codex sends include: ["reasoning.encrypted_content"] and a
+	// client_metadata object on every turn). Neither can be produced on
+	// the target wire, but the request is otherwise servable, so they
+	// are dropped: a graceful loss beats failing the turn, matching how
+	// backends without the annotation survive it natively.
+	"include": "openai-responses", "client_metadata": "openai-responses",
+	"messages": "openai-chat", "max_tokens": "openai-chat", "max_completion_tokens": "openai-chat",
+	"n": "openai-chat", "stop": "openai-chat", "response_format": "openai-chat", "reasoning_effort": "openai-chat",
+	"input": "openai-responses", "instructions": "openai-responses", "max_output_tokens": "openai-responses",
+	"text": "openai-responses", "reasoning": "openai-responses",
+}
+
+// openAIControlHandlers validate and map present controls, in this order, so
+// the first reported error is deterministic.
+var openAIControlHandlers = []struct {
+	name  string
+	apply func(*openAIControlTranslation, json.RawMessage) error
+}{
+	{"tool_choice", (*openAIControlTranslation).toolChoice},
+	{"n", (*openAIControlTranslation).n},
+	{"temperature", (*openAIControlTranslation).temperature},
+	{"stop", (*openAIControlTranslation).stop},
+	{"parallel_tool_calls", (*openAIControlTranslation).parallelToolCalls},
+	{"metadata", openAIHint("metadata")},
+	{"user", openAIHint("user")},
+	{"safety_identifier", openAIHint("safety_identifier")},
+	{"service_tier", openAIHint("service_tier")},
+	{"prompt_cache_key", openAIHint("prompt_cache_key")},
+	{"prompt_cache_retention", openAIHint("prompt_cache_retention")},
+	{"store", (*openAIControlTranslation).store},
+	{"response_format", (*openAIControlTranslation).responseFormat},
+	{"text", (*openAIControlTranslation).text},
+	{"reasoning_effort", (*openAIControlTranslation).reasoningEffort},
+	{"reasoning", (*openAIControlTranslation).reasoning},
+}
+
+// openAIControlTranslation carries one request's controls between handlers.
+type openAIControlTranslation struct {
+	fields         map[string]json.RawMessage
+	out            map[string]json.RawMessage
+	source, target string
+}
+
+func (c *openAIControlTranslation) present(name string) bool {
+	raw, ok := c.fields[name]
+	return ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func (c *openAIControlTranslation) reject(name string) error {
+	return fmt.Errorf("%s cannot be represented when translating %s to %s", name, c.source, c.target)
+}
 
 // translatedOpenAIControls handles controls independently of message conversion.
 // Native routes never call it: provider extensions remain upstream-owned there.
@@ -13,37 +75,15 @@ func translatedOpenAIControls(body []byte, source, target string) (map[string]js
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return nil, err
 	}
-	out := make(map[string]json.RawMessage)
-	present := func(name string) bool {
-		raw, ok := fields[name]
-		return ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-	}
-	reject := func(name string) error {
-		return fmt.Errorf("%s cannot be represented when translating %s to %s", name, source, target)
-	}
-	for name := range fields {
-		if !present(name) {
+	c := &openAIControlTranslation{fields: fields, out: make(map[string]json.RawMessage), source: source, target: target}
+	// Sorted so a request with several unsupported fields always names the same one.
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		if !c.present(name) {
 			continue
 		}
-		supported := false
-		switch name {
-		case "model", "temperature", "top_p", "stream", "tools", "tool_choice", "parallel_tool_calls", "store", "metadata", "user", "safety_identifier", "service_tier", "prompt_cache_key", "prompt_cache_retention":
-			supported = true
-		case "include", "client_metadata":
-			// Responses annotations that shape only the response or telemetry
-			// (Codex sends include: ["reasoning.encrypted_content"] and a
-			// client_metadata object on every turn). Neither can be produced on
-			// the target wire, but the request is otherwise servable, so they
-			// are dropped: a graceful loss beats failing the turn, matching how
-			// backends without the annotation survive it natively.
-			supported = source == "openai-responses"
-		case "messages", "max_tokens", "max_completion_tokens", "n", "stop", "response_format", "reasoning_effort":
-			supported = source == "openai-chat"
-		case "input", "instructions", "max_output_tokens", "text", "reasoning":
-			supported = source == "openai-responses"
-		}
-		if !supported {
-			return nil, reject(name)
+		allowed, known := openAIControlSources[name]
+		if !known || (allowed != "" && allowed != source) {
+			return nil, c.reject(name)
 		}
 	}
 	if source == "openai-chat" {
@@ -51,136 +91,168 @@ func translatedOpenAIControls(body []byte, source, target string) (map[string]js
 			return nil, err
 		}
 	}
-	if present("tool_choice") {
-		if err := validateOpenAIToolChoice(fields["tool_choice"], source); err != nil {
-			return nil, err
-		}
-	}
-	if present("n") {
-		var n int
-		if json.Unmarshal(fields["n"], &n) != nil || n != 1 {
-			return nil, fmt.Errorf("translated requests support only n=1")
-		}
-	}
-	if target == "anthropic" && present("temperature") {
-		var temperature float64
-		if json.Unmarshal(fields["temperature"], &temperature) != nil || temperature > 1 {
-			return nil, fmt.Errorf("temperature must be at most 1 on the Messages wire")
-		}
-	}
-	if present("stop") {
-		var stops []string
-		if text, ok := plainString(fields["stop"]); ok {
-			stops = []string{text}
-		} else if json.Unmarshal(fields["stop"], &stops) != nil || stops == nil {
-			return nil, fmt.Errorf("stop must be a string or an array of strings")
-		}
-		if target != "anthropic" {
-			return nil, reject("stop")
-		}
-		out["stop_sequences"] = mustMarshal(stops)
-	}
-	if present("parallel_tool_calls") {
-		var parallel bool
-		if json.Unmarshal(fields["parallel_tool_calls"], &parallel) != nil {
-			return nil, fmt.Errorf("parallel_tool_calls must be a boolean")
-		}
-		if target == "anthropic" {
-			out["disable_parallel_tool_use"] = mustMarshal(!parallel)
-		} else {
-			out["parallel_tool_calls"] = fields["parallel_tool_calls"]
-		}
-	}
-	for _, name := range []string{"metadata", "user", "safety_identifier", "service_tier", "prompt_cache_key", "prompt_cache_retention"} {
-		if !present(name) {
+	for _, handler := range openAIControlHandlers {
+		if !c.present(handler.name) {
 			continue
 		}
-		// Identity, routing, and cache hints that Codex sends on every turn
-		// have no Messages counterpart and do not change what is computed,
-		// so they are dropped rather than failing the request.
-		if target == "anthropic" {
-			continue
-		}
-		out[name] = fields[name]
-	}
-	if present("store") {
-		var store bool
-		if json.Unmarshal(fields["store"], &store) != nil {
-			return nil, fmt.Errorf("store must be a boolean")
-		}
-		// store:false (always sent by Codex) is what Messages does anyway;
-		// only a request to persist the response is unrepresentable.
-		if target == "anthropic" && store {
-			return nil, reject("store")
-		}
-		if target != "anthropic" {
-			out["store"] = fields["store"]
-		}
-	}
-	if present("response_format") {
-		if target != "openai-responses" {
-			return nil, reject("response_format")
-		}
-		format, err := chatFormatToResponses(fields["response_format"])
-		if err != nil {
+		if err := handler.apply(c, fields[handler.name]); err != nil {
 			return nil, err
 		}
-		out["text"] = mustMarshal(map[string]json.RawMessage{"format": format})
 	}
-	if present("text") {
-		if target != "openai-chat" {
-			return nil, reject("text")
-		}
-		var text struct {
-			Format json.RawMessage `json:"format"`
-		}
-		if err := decodeContentPart(fields["text"], &text); err != nil || len(text.Format) == 0 {
-			return nil, fmt.Errorf("translated text control requires only a format field")
-		}
-		format, err := responsesFormatToChat(text.Format)
-		if err != nil {
-			return nil, err
-		}
-		out["response_format"] = format
+	return c.out, nil
+}
+
+func (c *openAIControlTranslation) toolChoice(raw json.RawMessage) error {
+	return validateOpenAIToolChoice(raw, c.source)
+}
+
+func (c *openAIControlTranslation) n(raw json.RawMessage) error {
+	var n int
+	if json.Unmarshal(raw, &n) != nil || n != 1 {
+		return fmt.Errorf("translated requests support only n=1")
 	}
-	if present("reasoning_effort") {
-		if target != "openai-responses" {
-			return nil, reject("reasoning_effort")
-		}
-		if _, ok := plainString(fields["reasoning_effort"]); !ok {
-			return nil, fmt.Errorf("reasoning_effort must be a string")
-		}
-		out["reasoning"] = mustMarshal(map[string]json.RawMessage{"effort": fields["reasoning_effort"]})
+	return nil
+}
+
+func (c *openAIControlTranslation) temperature(raw json.RawMessage) error {
+	if c.target != "anthropic" {
+		return nil
 	}
-	if present("reasoning") {
-		var allowed map[string]json.RawMessage
-		if err := decodeContentPart(fields["reasoning"], &allowed); err != nil || allowed == nil {
-			return nil, fmt.Errorf("translated reasoning requires an object")
+	var temperature float64
+	if json.Unmarshal(raw, &temperature) != nil || temperature > 1 {
+		return fmt.Errorf("temperature must be at most 1 on the Messages wire")
+	}
+	return nil
+}
+
+func (c *openAIControlTranslation) stop(raw json.RawMessage) error {
+	var stops []string
+	if text, ok := plainString(raw); ok {
+		stops = []string{text}
+	} else if json.Unmarshal(raw, &stops) != nil || stops == nil {
+		return fmt.Errorf("stop must be a string or an array of strings")
+	}
+	if c.target != "anthropic" {
+		return c.reject("stop")
+	}
+	c.out["stop_sequences"] = mustMarshal(stops)
+	return nil
+}
+
+func (c *openAIControlTranslation) parallelToolCalls(raw json.RawMessage) error {
+	var parallel bool
+	if json.Unmarshal(raw, &parallel) != nil {
+		return fmt.Errorf("parallel_tool_calls must be a boolean")
+	}
+	if c.target == "anthropic" {
+		c.out["disable_parallel_tool_use"] = mustMarshal(!parallel)
+	} else {
+		c.out["parallel_tool_calls"] = raw
+	}
+	return nil
+}
+
+// openAIHint passes an identity, routing, or cache hint through between
+// OpenAI shapes. Codex sends these on every turn; they have no Messages
+// counterpart and do not change what is computed, so they are dropped rather
+// than failing the request.
+func openAIHint(name string) func(*openAIControlTranslation, json.RawMessage) error {
+	return func(c *openAIControlTranslation, raw json.RawMessage) error {
+		if c.target != "anthropic" {
+			c.out[name] = raw
 		}
-		// Extra reasoning knobs are dropped key by key so only genuinely
-		// unmappable controls fail: summary ("auto" from Codex) has no chat
-		// counterpart and its absence changes nothing on the wire.
-		for key := range allowed {
-			switch key {
-			case "effort", "summary":
-			default:
-				return nil, fmt.Errorf("translated reasoning supports only effort and summary; %q cannot be mapped", key)
-			}
+		return nil
+	}
+}
+
+func (c *openAIControlTranslation) store(raw json.RawMessage) error {
+	var store bool
+	if json.Unmarshal(raw, &store) != nil {
+		return fmt.Errorf("store must be a boolean")
+	}
+	// store:false (always sent by Codex) is what Messages does anyway;
+	// only a request to persist the response is unrepresentable.
+	if c.target == "anthropic" {
+		if store {
+			return c.reject("store")
 		}
-		if raw, ok := allowed["effort"]; ok {
-			var effort string
-			if err := json.Unmarshal(raw, &effort); err != nil {
-				return nil, fmt.Errorf("reasoning.effort must be a string")
-			}
-			// Messages has no portable effort control (output_config is not
-			// accepted by every Anthropic-compatible backend, and minimal or
-			// xhigh have no counterpart), so effort is a hint dropped there.
-			if target == "openai-chat" {
-				out["reasoning_effort"] = mustMarshal(effort)
-			}
+		return nil
+	}
+	c.out["store"] = raw
+	return nil
+}
+
+func (c *openAIControlTranslation) responseFormat(raw json.RawMessage) error {
+	if c.target != "openai-responses" {
+		return c.reject("response_format")
+	}
+	format, err := chatFormatToResponses(raw)
+	if err != nil {
+		return err
+	}
+	c.out["text"] = mustMarshal(map[string]json.RawMessage{"format": format})
+	return nil
+}
+
+func (c *openAIControlTranslation) text(raw json.RawMessage) error {
+	if c.target != "openai-chat" {
+		return c.reject("text")
+	}
+	var text struct {
+		Format json.RawMessage `json:"format"`
+	}
+	if err := decodeContentPart(raw, &text); err != nil || len(text.Format) == 0 {
+		return fmt.Errorf("translated text control requires only a format field")
+	}
+	format, err := responsesFormatToChat(text.Format)
+	if err != nil {
+		return err
+	}
+	c.out["response_format"] = format
+	return nil
+}
+
+func (c *openAIControlTranslation) reasoningEffort(raw json.RawMessage) error {
+	if c.target != "openai-responses" {
+		return c.reject("reasoning_effort")
+	}
+	if _, ok := plainString(raw); !ok {
+		return fmt.Errorf("reasoning_effort must be a string")
+	}
+	c.out["reasoning"] = mustMarshal(map[string]json.RawMessage{"effort": raw})
+	return nil
+}
+
+func (c *openAIControlTranslation) reasoning(raw json.RawMessage) error {
+	var allowed map[string]json.RawMessage
+	if err := decodeContentPart(raw, &allowed); err != nil || allowed == nil {
+		return fmt.Errorf("translated reasoning requires an object")
+	}
+	// Extra reasoning knobs are dropped key by key so only genuinely
+	// unmappable controls fail: summary ("auto" from Codex) has no chat
+	// counterpart and its absence changes nothing on the wire.
+	for key := range allowed {
+		switch key {
+		case "effort", "summary":
+		default:
+			return fmt.Errorf("translated reasoning supports only effort and summary; %q cannot be mapped", key)
 		}
 	}
-	return out, nil
+	effortRaw, ok := allowed["effort"]
+	if !ok {
+		return nil
+	}
+	var effort string
+	if err := json.Unmarshal(effortRaw, &effort); err != nil {
+		return fmt.Errorf("reasoning.effort must be a string")
+	}
+	// Messages has no portable effort control (output_config is not
+	// accepted by every Anthropic-compatible backend, and minimal or
+	// xhigh have no counterpart), so effort is a hint dropped there.
+	if c.target == "openai-chat" {
+		c.out["reasoning_effort"] = mustMarshal(effort)
+	}
+	return nil
 }
 
 func validateOpenAIToolChoice(raw json.RawMessage, source string) error {

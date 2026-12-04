@@ -80,76 +80,103 @@ func ResponsesToAnthropic(body []byte, model string) ([]byte, error) {
 			continue
 		}
 		conversationStarted = true
-		switch item.Type {
-		case "message":
-			msg, err := anthropicMessageFromItem(item)
-			if err != nil {
-				return nil, fmt.Errorf("input item %d: %w", i, err)
-			}
-			if msg != nil {
-				converted.Messages = append(converted.Messages, *msg)
-			}
-		case "function_call":
-			input, err := argumentsJSON(item.Arguments)
-			if err != nil {
-				return nil, err
-			}
-			name, err := responsesWireToolName(item.Name, item.Namespace, namespaces)
-			if err != nil {
-				return nil, err
-			}
-			converted.Messages = append(converted.Messages, AnthropicMessage{
-				Role: "assistant",
-				Content: mustMarshal([]anthropicBlock{{
-					Type:  "tool_use",
-					ID:    item.CallID,
-					Name:  name,
-					Input: input,
-				}}),
-			})
-		case "function_call_output":
-			content, err := openAIToolResultToAnthropic(item.Output, true)
-			if err != nil {
-				return nil, fmt.Errorf("input item %d: tool result: %w", i, err)
-			}
-			converted.Messages = append(converted.Messages, AnthropicMessage{
-				Role: "user",
-				Content: mustMarshal([]anthropicBlock{{
-					Type:      "tool_result",
-					ToolUseID: item.CallID,
-					Content:   content,
-				}}),
-			})
-		default:
-			return nil, fmt.Errorf("input item %d: unsupported type %q", i, item.Type)
+		msg, err := responsesItemToAnthropic(i, item, namespaces)
+		if err != nil {
+			return nil, err
+		}
+		if msg != nil {
+			converted.Messages = append(converted.Messages, *msg)
 		}
 	}
 	if len(converted.Messages) == 0 {
 		return nil, fmt.Errorf("request contains no translatable input")
 	}
 
-	for _, tool := range tools {
-		// strict is dropped: false is the Messages wire's default, and true
-		// only guarantees the backend enforces the schema — Codex sends
-		// strict:false on every tool, so failing the turn over an annotation
-		// no backend observes would be a gratuitous rejection.
-		_ = tool.Strict
-		if tool.Name == "" {
-			continue
-		}
-		schema, err := sanitizeSchema(tool.Parameters)
-		if err != nil {
-			return nil, err
-		}
-		converted.Tools = append(converted.Tools, AnthropicTool{
-			Name:        tool.Name,
-			Description: tool.Description,
-			InputSchema: schema,
-		})
+	converted.Tools, err = responsesToolsToAnthropic(tools)
+	if err != nil {
+		return nil, err
 	}
 	converted.ToolChoice = toolChoiceToAnthropicWithNamespaces(choice, nil)
 
 	return marshalWithOpenAIControls(converted, controls)
+}
+
+// responsesItemToAnthropic converts one non-prompt input item into the
+// Messages turn it becomes; a nil message means the item adds nothing.
+func responsesItemToAnthropic(i int, item responsesInputItem, namespaces map[string]responseNamespaceTool) (*AnthropicMessage, error) {
+	switch item.Type {
+	case "message":
+		msg, err := anthropicMessageFromItem(item)
+		if err != nil {
+			return nil, fmt.Errorf("input item %d: %w", i, err)
+		}
+		return msg, nil
+	case "function_call":
+		input, err := argumentsJSON(item.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		name, err := responsesWireToolName(item.Name, item.Namespace, namespaces)
+		if err != nil {
+			return nil, err
+		}
+		return &AnthropicMessage{
+			Role: "assistant",
+			Content: mustMarshal([]anthropicBlock{{
+				Type:  "tool_use",
+				ID:    item.CallID,
+				Name:  name,
+				Input: input,
+			}}),
+		}, nil
+	case "function_call_output":
+		content, err := openAIToolResultToAnthropic(item.Output, true)
+		if err != nil {
+			return nil, fmt.Errorf("input item %d: tool result: %w", i, err)
+		}
+		return &AnthropicMessage{
+			Role: "user",
+			Content: mustMarshal([]anthropicBlock{{
+				Type:      "tool_result",
+				ToolUseID: item.CallID,
+				Content:   content,
+			}}),
+		}, nil
+	default:
+		return nil, fmt.Errorf("input item %d: unsupported type %q", i, item.Type)
+	}
+}
+
+// responsesToolsToAnthropic converts function tools to Messages tools.
+// strict is dropped: false is the Messages wire's default, and true only
+// guarantees the backend enforces the schema — Codex sends strict:false on
+// every tool, so failing the turn over an annotation no backend observes
+// would be a gratuitous rejection.
+func responsesToolsToAnthropic(tools []responsesFunctionTool) ([]AnthropicTool, error) {
+	var converted []AnthropicTool
+	for _, tool := range tools {
+		next, ok, err := anthropicToolFromFunction(tool.Name, tool.Description, tool.Parameters)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			converted = append(converted, next)
+		}
+	}
+	return converted, nil
+}
+
+// anthropicToolFromFunction builds a Messages tool from a function tool's
+// parts; ok is false for an unnamed tool, which is skipped.
+func anthropicToolFromFunction(name, description string, parameters json.RawMessage) (tool AnthropicTool, ok bool, err error) {
+	if name == "" {
+		return AnthropicTool{}, false, nil
+	}
+	schema, err := sanitizeSchema(parameters)
+	if err != nil {
+		return AnthropicTool{}, false, err
+	}
+	return AnthropicTool{Name: name, Description: description, InputSchema: schema}, true, nil
 }
 
 // anthropicMessageFromItem preserves supported text/image parts in order.

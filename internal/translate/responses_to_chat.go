@@ -65,53 +65,79 @@ func ResponsesToChat(body []byte, model string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	for i, item := range input {
-		switch item.Type {
-		case "message":
-			msg, err := chatMessageFromItem(item)
-			if err != nil {
-				return nil, fmt.Errorf("input item %d: %w", i, err)
-			}
-			if msg != nil {
-				converted.Messages = append(converted.Messages, *msg)
-			}
-		case "function_call":
-			if _, err := argumentsJSON(item.Arguments); err != nil {
-				return nil, err
-			}
-			name, err := responsesWireToolName(item.Name, item.Namespace, namespaces)
-			if err != nil {
-				return nil, err
-			}
-			call := openAIToolCall{ID: item.CallID, Type: "function"}
-			call.Function.Name = name
-			call.Function.Arguments = item.Arguments
-			// Only adjacent call items belong to this same call group. Never
-			// merge across a result, a message, or ignored history metadata.
-			if i > 0 && input[i-1].Type == "function_call" {
-				last := &converted.Messages[len(converted.Messages)-1]
-				last.ToolCalls = append(last.ToolCalls, call)
-			} else {
-				converted.Messages = append(converted.Messages, openAIMessage{Role: "assistant", ToolCalls: []openAIToolCall{call}})
-			}
-		case "function_call_output":
-			output, err := openAIToolOutput(item.Output, true)
-			if err != nil {
-				return nil, fmt.Errorf("input item %d: %w", i, err)
-			}
-			converted.Messages = append(converted.Messages, openAIMessage{
-				Role:       "tool",
-				Content:    output,
-				ToolCallID: item.CallID,
-			})
-		default:
-			return nil, fmt.Errorf("input item %d: unsupported type %q", i, item.Type)
+	for i := range input {
+		converted.Messages, err = appendResponsesItemToChat(converted.Messages, input, i, namespaces)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if len(converted.Messages) == 0 {
 		return nil, fmt.Errorf("request contains no translatable input")
 	}
 
+	converted.Tools, err = responsesToolsToChat(tools)
+	if err != nil {
+		return nil, err
+	}
+	converted.ToolChoice = responsesToolChoiceToChatWithNamespaces(choice, nil)
+	if req.ParallelToolCalls != nil {
+		converted.ParallelToolCalls = req.ParallelToolCalls
+	}
+
+	return marshalWithOpenAIControls(converted, controls)
+}
+
+// appendResponsesItemToChat appends the chat message(s) for input[i].
+// Adjacent function_call items merge into one assistant tool_calls message.
+func appendResponsesItemToChat(messages []openAIMessage, input []responsesInputItem, i int, namespaces map[string]responseNamespaceTool) ([]openAIMessage, error) {
+	item := input[i]
+	switch item.Type {
+	case "message":
+		msg, err := chatMessageFromItem(item)
+		if err != nil {
+			return nil, fmt.Errorf("input item %d: %w", i, err)
+		}
+		if msg != nil {
+			messages = append(messages, *msg)
+		}
+		return messages, nil
+	case "function_call":
+		if _, err := argumentsJSON(item.Arguments); err != nil {
+			return nil, err
+		}
+		name, err := responsesWireToolName(item.Name, item.Namespace, namespaces)
+		if err != nil {
+			return nil, err
+		}
+		call := openAIToolCall{ID: item.CallID, Type: "function"}
+		call.Function.Name = name
+		call.Function.Arguments = item.Arguments
+		// Only adjacent call items belong to this same call group. Never
+		// merge across a result, a message, or ignored history metadata.
+		if i > 0 && input[i-1].Type == "function_call" {
+			last := &messages[len(messages)-1]
+			last.ToolCalls = append(last.ToolCalls, call)
+			return messages, nil
+		}
+		return append(messages, openAIMessage{Role: "assistant", ToolCalls: []openAIToolCall{call}}), nil
+	case "function_call_output":
+		output, err := openAIToolOutput(item.Output, true)
+		if err != nil {
+			return nil, fmt.Errorf("input item %d: %w", i, err)
+		}
+		return append(messages, openAIMessage{
+			Role:       "tool",
+			Content:    output,
+			ToolCallID: item.CallID,
+		}), nil
+	default:
+		return nil, fmt.Errorf("input item %d: unsupported type %q", i, item.Type)
+	}
+}
+
+// responsesToolsToChat converts function tools to chat tools, keeping strict.
+func responsesToolsToChat(tools []responsesFunctionTool) ([]openAITool, error) {
+	var converted []openAITool
 	for _, tool := range tools {
 		if tool.Name == "" {
 			continue
@@ -120,7 +146,7 @@ func ResponsesToChat(body []byte, model string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		converted.Tools = append(converted.Tools, openAITool{
+		converted = append(converted, openAITool{
 			Type: "function",
 			Function: openAIFunction{
 				Name:        tool.Name,
@@ -130,12 +156,7 @@ func ResponsesToChat(body []byte, model string) ([]byte, error) {
 			},
 		})
 	}
-	converted.ToolChoice = responsesToolChoiceToChatWithNamespaces(choice, nil)
-	if req.ParallelToolCalls != nil {
-		converted.ParallelToolCalls = req.ParallelToolCalls
-	}
-
-	return marshalWithOpenAIControls(converted, controls)
+	return converted, nil
 }
 
 // chatMessageFromItem preserves message roles, text, and multipart order.

@@ -24,108 +24,148 @@ func responsesTools(body []byte) ([]responsesFunctionTool, map[string]responseNa
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, nil, err
 	}
-	var tools []responsesFunctionTool
-	var identities []responseNamespaceTool
-	seen := make(map[[2]string]bool)
-	preferred := make(map[string]int)
-	// add records one function tool. Returns skip=true when the tool has no
-	// function representation and the exchange can proceed without it.
-	add := func(raw json.RawMessage, namespace string) (bool, error) {
-		var tool responsesFunctionTool
-		if err := decodeContentPart(raw, &tool); err != nil {
-			// Tolerate client-side extras (Codex's multi_agent tool carries a
-			// "tools" array): strip unknown fields and retry — the function
-			// surface itself is unchanged.
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &fields); err != nil {
-				return false, fmt.Errorf("unsupported function tool fields: %w", err)
-			}
-			for name := range fields {
-				switch name {
-				case "type", "name", "description", "parameters", "strict":
-				default:
-					delete(fields, name)
-				}
-			}
-			if err := decodeContentPart(mustMarshal(fields), &tool); err != nil {
-				return false, fmt.Errorf("unsupported function tool fields: %w", err)
-			}
-		}
-		if tool.Type != "function" || tool.Name == "" {
-			// Web search and other client-executed capabilities cannot be served
-			// from the target wire; dropping the tool beats failing the turn.
-			return true, nil
-		}
-		identity := [2]string{namespace, tool.Name}
-		if seen[identity] {
-			return false, fmt.Errorf("duplicate tool identity %q in namespace %q", tool.Name, namespace)
-		}
-		seen[identity] = true
-		name := tool.Name
-		if namespace != "" {
-			name = qualifyResponsesToolName(namespace, name)
-		}
-		preferred[name]++
-		identities = append(identities, responseNamespaceTool{Qualified: name, Namespace: namespace, Name: tool.Name})
-		tools = append(tools, tool)
-		return false, nil
-	}
+	collector := responsesToolCollector{seen: make(map[[2]string]bool), preferred: make(map[string]int)}
 	for _, raw := range envelope.Tools {
-		var header struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(raw, &header); err != nil {
-			return nil, nil, fmt.Errorf("decode tool: %w", err)
-		}
-		if header.Type != "namespace" {
-			if _, err := add(raw, ""); err != nil {
-				return nil, nil, err
-			}
-			continue
-		}
-		var namespace struct {
-			Type  string            `json:"type"`
-			Name  string            `json:"name"`
-			Tools []json.RawMessage `json:"tools"`
-		}
-		// The namespace envelope is decoded leniently: Codex annotates it with
-		// description and strict, which the flat wires cannot carry but the
-		// nested function surface below is unaffected by dropping them.
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil || fields["name"] == nil || len(fields["tools"]) == 0 {
-			return nil, nil, fmt.Errorf("namespace requires name and non-empty tools")
-		}
-		if err := json.Unmarshal(fields["name"], &namespace.Name); err != nil {
-			return nil, nil, fmt.Errorf("namespace requires name and non-empty tools")
-		}
-		if err := json.Unmarshal(fields["tools"], &namespace.Tools); err != nil || len(namespace.Tools) == 0 {
-			return nil, nil, fmt.Errorf("namespace requires name and non-empty tools")
-		}
-		for _, raw := range namespace.Tools {
-			if skip, err := add(raw, namespace.Name); skip || err != nil {
-				if err != nil {
-					return nil, nil, err
-				}
-			}
+		if err := collector.addTopLevel(raw); err != nil {
+			return nil, nil, err
 		}
 	}
-	mapped := make(map[string]responseNamespaceTool, len(tools))
-	for i, identity := range identities {
+	mapped := collector.assignFlatNames()
+	return collector.tools, mapped, nil
+}
+
+// responsesToolCollector gathers function tools in request order with the
+// client identity (namespace, name) behind each one.
+type responsesToolCollector struct {
+	tools      []responsesFunctionTool
+	identities []responseNamespaceTool
+	seen       map[[2]string]bool
+	// preferred counts how many identities want each qualified name.
+	preferred map[string]int
+}
+
+// addTopLevel records one entry of the request's tools array, expanding a
+// namespace into its nested function tools.
+func (c *responsesToolCollector) addTopLevel(raw json.RawMessage) error {
+	var header struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return fmt.Errorf("decode tool: %w", err)
+	}
+	if header.Type != "namespace" {
+		return c.add(raw, "")
+	}
+	name, tools, err := decodeResponsesNamespace(raw)
+	if err != nil {
+		return err
+	}
+	for _, raw := range tools {
+		if err := c.add(raw, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// decodeResponsesNamespace returns a namespace's name and nested tools. The
+// envelope is decoded leniently: Codex annotates it with description and
+// strict, which the flat wires cannot carry but the nested function surface
+// is unaffected by dropping them.
+func decodeResponsesNamespace(raw json.RawMessage) (string, []json.RawMessage, error) {
+	invalid := fmt.Errorf("namespace requires name and non-empty tools")
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields["name"] == nil || len(fields["tools"]) == 0 {
+		return "", nil, invalid
+	}
+	var name string
+	if err := json.Unmarshal(fields["name"], &name); err != nil {
+		return "", nil, invalid
+	}
+	var tools []json.RawMessage
+	if err := json.Unmarshal(fields["tools"], &tools); err != nil || len(tools) == 0 {
+		return "", nil, invalid
+	}
+	return name, tools, nil
+}
+
+// add records one function tool. A tool with no function representation is
+// skipped: the exchange can proceed without it.
+func (c *responsesToolCollector) add(raw json.RawMessage, namespace string) error {
+	tool, err := decodeResponsesFunctionTool(raw)
+	if err != nil {
+		return err
+	}
+	if tool.Type != "function" || tool.Name == "" {
+		// Web search and other client-executed capabilities cannot be served
+		// from the target wire; dropping the tool beats failing the turn.
+		return nil
+	}
+	identity := [2]string{namespace, tool.Name}
+	if c.seen[identity] {
+		return fmt.Errorf("duplicate tool identity %q in namespace %q", tool.Name, namespace)
+	}
+	c.seen[identity] = true
+	name := tool.Name
+	if namespace != "" {
+		name = qualifyResponsesToolName(namespace, name)
+	}
+	c.preferred[name]++
+	c.identities = append(c.identities, responseNamespaceTool{Qualified: name, Namespace: namespace, Name: tool.Name})
+	c.tools = append(c.tools, tool)
+	return nil
+}
+
+// decodeResponsesFunctionTool decodes a function tool, tolerating client-side
+// extras (Codex's multi_agent tool carries a "tools" array): unknown fields
+// are stripped and the decode retried — the function surface is unchanged.
+func decodeResponsesFunctionTool(raw json.RawMessage) (responsesFunctionTool, error) {
+	var tool responsesFunctionTool
+	if err := decodeContentPart(raw, &tool); err == nil {
+		return tool, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return tool, fmt.Errorf("unsupported function tool fields: %w", err)
+	}
+	for name := range fields {
+		switch name {
+		case "type", "name", "description", "parameters", "strict":
+		default:
+			delete(fields, name)
+		}
+	}
+	if err := decodeContentPart(mustMarshal(fields), &tool); err != nil {
+		return tool, fmt.Errorf("unsupported function tool fields: %w", err)
+	}
+	return tool, nil
+}
+
+// assignFlatNames gives every tool its wire name: the qualified name when it
+// is unique and valid on flat wires, otherwise a salted digest of its identity
+// that collides with no other tool's name.
+func (c *responsesToolCollector) assignFlatNames() map[string]responseNamespaceTool {
+	mapped := make(map[string]responseNamespaceTool, len(c.tools))
+	for i, identity := range c.identities {
 		name := identity.Qualified
-		if preferred[name] != 1 || !validFlatToolName(name) {
-			for salt := 0; ; salt++ {
-				digest := sha256.Sum256(mustMarshal([]any{identity.Namespace, identity.Name, salt}))
-				name = fmt.Sprintf("llmp_tool_%x", digest[:16])
-				if _, exists := mapped[name]; !exists && preferred[name] == 0 {
-					break
-				}
-			}
+		if c.preferred[name] != 1 || !validFlatToolName(name) {
+			name = c.digestToolName(identity, mapped)
 		}
 		identity.Qualified = name
 		mapped[name] = identity
-		tools[i].Name = name
+		c.tools[i].Name = name
 	}
-	return tools, mapped, nil
+	return mapped
+}
+
+func (c *responsesToolCollector) digestToolName(identity responseNamespaceTool, mapped map[string]responseNamespaceTool) string {
+	for salt := 0; ; salt++ {
+		digest := sha256.Sum256(mustMarshal([]any{identity.Namespace, identity.Name, salt}))
+		name := fmt.Sprintf("llmp_tool_%x", digest[:16])
+		if _, exists := mapped[name]; !exists && c.preferred[name] == 0 {
+			return name
+		}
+	}
 }
 
 func validFlatToolName(name string) bool {
