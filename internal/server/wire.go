@@ -37,6 +37,7 @@ type translateEnv struct {
 // decode turns a buffered upstream success body back into the client dialect;
 // stream wraps the SSE equivalent.
 type translationPath struct {
+	client backend.Kind // inbound API the client spoke
 	kind   backend.Kind // wire format produced for the backend
 	encode func(env translateEnv) ([]byte, error)
 	decode func(env translateEnv, data []byte) ([]byte, error)
@@ -45,87 +46,99 @@ type translationPath struct {
 
 // translations is every off-diagonal conversion; diagonal entries are
 // passthrough (the body is forwarded with only the model rewritten).
-var translations = map[[2]backend.Kind]*translationPath{
+var translations = indexTranslations(
 	// Anthropic clients on OpenAI-shaped backends.
-	{backend.KindAnthropic, backend.KindOpenAIChat}: {
-		kind: backend.KindOpenAIChat,
-		encode: func(env translateEnv) ([]byte, error) {
-			request, err := translate.ParseRequest(env.body)
-			if err != nil {
-				return nil, err
-			}
-			return translate.ToOpenAI(request, env.model)
-		},
-		// Unsigned OpenAI reasoning is always suppressed on Messages output,
-		// even when the client requested thinking: it cannot become a signed
-		// thinking block, and dropping it beats failing the whole turn.
-		decode: func(env translateEnv, data []byte) ([]byte, error) {
-			return translate.FromOpenAI(data, env.clientModel, false)
-		},
-		stream: func(env translateEnv, client io.Writer, flush func()) streamTranslator {
-			return translate.NewStreamWriter(client, flush, env.clientModel, false)
-		},
-	},
-	{backend.KindAnthropic, backend.KindOpenAIResponses}: {
-		kind: backend.KindOpenAIResponses,
-		encode: func(env translateEnv) ([]byte, error) {
-			request, err := translate.ParseRequest(env.body)
-			if err != nil {
-				return nil, err
-			}
-			return translate.ToResponses(request, env.model)
-		},
-		decode: func(env translateEnv, data []byte) ([]byte, error) {
-			return translate.FromResponses(data, env.clientModel, false)
-		},
-		stream: func(env translateEnv, client io.Writer, flush func()) streamTranslator {
-			return translate.NewResponsesStreamWriter(client, flush, env.clientModel, false)
-		},
-	},
+	anthropicClientPath(backend.KindOpenAIChat, translate.ToOpenAI, translate.FromOpenAI, translate.NewStreamWriter),
+	anthropicClientPath(backend.KindOpenAIResponses, translate.ToResponses, translate.FromResponses, translate.NewResponsesStreamWriter),
 
 	// Chat-completions clients.
-	{backend.KindOpenAIChat, backend.KindOpenAIResponses}: {
-		kind:   backend.KindOpenAIResponses,
-		encode: func(env translateEnv) ([]byte, error) { return translate.ChatToResponses(env.body, env.model) },
-		decode: func(env translateEnv, data []byte) ([]byte, error) {
-			return translate.ChatFromResponses(data, env.clientModel)
-		},
-		stream: func(env translateEnv, client io.Writer, flush func()) streamTranslator {
-			return translate.ChatStreamFromResponses(client, flush, env.clientModel)
-		},
-	},
-	{backend.KindOpenAIChat, backend.KindAnthropic}: {
-		kind:   backend.KindAnthropic,
-		encode: func(env translateEnv) ([]byte, error) { return translate.ChatToAnthropic(env.body, env.model) },
-		decode: func(env translateEnv, data []byte) ([]byte, error) {
-			return translate.ChatFromAnthropic(data, env.clientModel)
-		},
-		stream: func(env translateEnv, client io.Writer, flush func()) streamTranslator {
-			return translate.NewChatStreamFromAnthropic(client, flush, env.clientModel)
-		},
-	},
+	chatClientPath(backend.KindOpenAIResponses, translate.ChatToResponses, translate.ChatFromResponses, translate.ChatStreamFromResponses),
+	chatClientPath(backend.KindAnthropic, translate.ChatToAnthropic, translate.ChatFromAnthropic, translate.NewChatStreamFromAnthropic),
 
 	// Responses clients.
-	{backend.KindOpenAIResponses, backend.KindOpenAIChat}: {
-		kind:   backend.KindOpenAIChat,
-		encode: func(env translateEnv) ([]byte, error) { return translate.ResponsesToChat(env.body, env.model) },
+	responsesClientPath(backend.KindOpenAIChat, translate.ResponsesToChat, translate.ResponsesFromChatForRequest, translate.NewResponsesStreamFromChatForRequest),
+	responsesClientPath(backend.KindAnthropic, translate.ResponsesToAnthropic, translate.ResponsesFromAnthropicForRequest, translate.NewResponsesStreamFromAnthropicForRequest),
+)
+
+// indexTranslations keys each path by its [inbound, wire] pair.
+func indexTranslations(paths ...*translationPath) map[[2]backend.Kind]*translationPath {
+	index := make(map[[2]backend.Kind]*translationPath, len(paths))
+	for _, path := range paths {
+		index[[2]backend.Kind{path.client, path.kind}] = path
+	}
+	return index
+}
+
+// anthropicClientPath serves Messages clients. The request is parsed once into
+// the shared translate.Request. Unsigned OpenAI reasoning is always suppressed
+// on Messages output (includeThinking=false), even when the client requested
+// thinking: it cannot become a signed thinking block, and dropping it beats
+// failing the whole turn.
+func anthropicClientPath[S streamTranslator](
+	wire backend.Kind,
+	encode func(request *translate.Request, model string) ([]byte, error),
+	decode func(data []byte, clientModel string, includeThinking bool) ([]byte, error),
+	stream func(client io.Writer, flush func(), clientModel string, includeThinking bool) S,
+) *translationPath {
+	return &translationPath{
+		client: backend.KindAnthropic,
+		kind:   wire,
+		encode: func(env translateEnv) ([]byte, error) {
+			request, err := translate.ParseRequest(env.body)
+			if err != nil {
+				return nil, err
+			}
+			return encode(request, env.model)
+		},
 		decode: func(env translateEnv, data []byte) ([]byte, error) {
-			return translate.ResponsesFromChatForRequest(data, env.clientModel, env.body)
+			return decode(data, env.clientModel, false)
 		},
 		stream: func(env translateEnv, client io.Writer, flush func()) streamTranslator {
-			return translate.NewResponsesStreamFromChatForRequest(client, flush, env.clientModel, env.body)
+			return stream(client, flush, env.clientModel, false)
 		},
-	},
-	{backend.KindOpenAIResponses, backend.KindAnthropic}: {
-		kind:   backend.KindAnthropic,
-		encode: func(env translateEnv) ([]byte, error) { return translate.ResponsesToAnthropic(env.body, env.model) },
+	}
+}
+
+// chatClientPath serves Chat Completions clients; converting back needs only
+// the client-facing model name.
+func chatClientPath[S streamTranslator](
+	wire backend.Kind,
+	encode func(body []byte, model string) ([]byte, error),
+	decode func(data []byte, clientModel string) ([]byte, error),
+	stream func(client io.Writer, flush func(), clientModel string) S,
+) *translationPath {
+	return &translationPath{
+		client: backend.KindOpenAIChat,
+		kind:   wire,
+		encode: func(env translateEnv) ([]byte, error) { return encode(env.body, env.model) },
 		decode: func(env translateEnv, data []byte) ([]byte, error) {
-			return translate.ResponsesFromAnthropicForRequest(data, env.clientModel, env.body)
+			return decode(data, env.clientModel)
 		},
 		stream: func(env translateEnv, client io.Writer, flush func()) streamTranslator {
-			return translate.NewResponsesStreamFromAnthropicForRequest(client, flush, env.clientModel, env.body)
+			return stream(client, flush, env.clientModel)
 		},
-	},
+	}
+}
+
+// responsesClientPath serves Responses clients; converting back also reads the
+// original request, whose fields the Responses output echoes.
+func responsesClientPath[S streamTranslator](
+	wire backend.Kind,
+	encode func(body []byte, model string) ([]byte, error),
+	decode func(data []byte, clientModel string, request []byte) ([]byte, error),
+	stream func(client io.Writer, flush func(), clientModel string, request []byte) S,
+) *translationPath {
+	return &translationPath{
+		client: backend.KindOpenAIResponses,
+		kind:   wire,
+		encode: func(env translateEnv) ([]byte, error) { return encode(env.body, env.model) },
+		decode: func(env translateEnv, data []byte) ([]byte, error) {
+			return decode(data, env.clientModel, env.body)
+		},
+		stream: func(env translateEnv, client io.Writer, flush func()) streamTranslator {
+			return stream(client, flush, env.clientModel, env.body)
+		},
+	}
 }
 
 // wirePreference lists the wire formats each inbound API prefers, most

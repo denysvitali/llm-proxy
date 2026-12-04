@@ -101,43 +101,34 @@ func (r *redisStats) activity(ctx context.Context, failures bool) ([]redisActivi
 }
 
 func (st *Stats) recentUpstreamErrors(ctx context.Context) ([]UpstreamErrorEvent, error) {
-	switch st.storageMode() {
-	case storageSharedFailed:
-		return nil, st.redisInitErr
-	case storageMetricsOnly, storageFile:
-		return st.RecentUpstreamErrors(), nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	entries, err := st.redis.activity(ctx, true)
-	if err != nil {
-		return nil, err
-	}
-	events := make([]UpstreamErrorEvent, 0, len(entries))
-	for _, entry := range entries {
-		events = append(events, *entry.Error)
-	}
-	return events, nil
+	return recentActivity(ctx, st, true, st.RecentUpstreamErrors, func(entry redisActivity) *UpstreamErrorEvent { return entry.Error })
 }
 
 func (st *Stats) recentRequests(ctx context.Context) ([]InspectedRequest, error) {
+	return recentActivity(ctx, st, false, st.RecentRequests, func(entry redisActivity) *InspectedRequest { return entry.Request })
+}
+
+// recentActivity reads one newest-first activity feed (failures or requests)
+// from shared storage, or from the process-local ring when the deployment does
+// not share request history.
+func recentActivity[T any](ctx context.Context, st *Stats, failures bool, local func() []T, item func(redisActivity) *T) ([]T, error) {
 	switch st.storageMode() {
 	case storageSharedFailed:
 		return nil, st.redisInitErr
 	case storageMetricsOnly, storageFile:
-		return st.RecentRequests(), nil
+		return local(), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	entries, err := st.redis.activity(ctx, false)
+	entries, err := st.redis.activity(ctx, failures)
 	if err != nil {
 		return nil, err
 	}
-	requests := make([]InspectedRequest, 0, len(entries))
+	out := make([]T, 0, len(entries))
 	for _, entry := range entries {
-		requests = append(requests, *entry.Request)
+		out = append(out, *item(entry))
 	}
-	return requests, nil
+	return out, nil
 }
 
 func (st *Stats) request(ctx context.Context, id string) (InspectedRequest, bool, error) {

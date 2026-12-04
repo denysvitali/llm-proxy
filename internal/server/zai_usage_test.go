@@ -2,10 +2,10 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,17 +21,7 @@ func TestZaiUsageEndpoint(t *testing.T) {
 		return zaibackend.Usage{Plan: "GLM Coding Pro", Level: "pro", FetchedAt: time.Now(),
 			Windows: []zaibackend.Window{{Kind: "prompts", DurationSeconds: 18000, UsedPercent: 17}}}, nil
 	}}
-	var usage zaibackend.Usage
-	for range 2 {
-		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/zai/usage", nil))
-		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &usage); err != nil {
-			t.Fatal(err)
-		}
-	}
+	usage := readUsageTwice[zaibackend.Usage](t, s, "/api/zai/usage")
 	if fetches != 1 {
 		t.Errorf("fetches = %d, want 1 within the TTL", fetches)
 	}
@@ -40,7 +30,7 @@ func TestZaiUsageEndpoint(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
-	if !contains(rec.Body.String(), `"zaiUsage":{"configured":true,"available":true}`) {
+	if !strings.Contains(rec.Body.String(), `"zaiUsage":{"configured":true,"available":true}`) {
 		t.Errorf("overview missing usage metadata: %s", rec.Body.String())
 	}
 }

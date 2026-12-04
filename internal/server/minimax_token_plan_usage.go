@@ -11,9 +11,7 @@ import (
 )
 
 func newMiniMaxTokenPlanUsageCache(backends []config.BackendConfig) *apiKeyUsageCache[mtpbackend.Usage] {
-	return newAPIKeyUsageCache(backends, "minimax-token-plan", func(baseURL, key string) func(context.Context) (mtpbackend.Usage, error) {
-		return mtpbackend.New(baseURL, key).Usage
-	})
+	return newAPIKeyUsageCache[mtpbackend.Usage](backends, "minimax-token-plan", mtpbackend.New)
 }
 
 func (s *Server) handleMiniMaxTokenPlanUsage(w http.ResponseWriter, r *http.Request) {

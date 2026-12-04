@@ -18,22 +18,9 @@ type minimaxUsageView struct {
 	FetchedAt    time.Time                        `json:"fetchedAt"`
 }
 
-// Metadata is local so an account-service outage cannot delay the dashboard shell.
-func (s *Server) minimaxUsageMetadata() usageMetadata {
-	for _, bc := range s.cfg.Backends {
-		if bc.Type == "minimax-code" && bc.IsEnabled() {
-			if s.accounts.MiniMaxCode == nil || !s.accounts.MiniMaxCode.HasSession() {
-				return usageUnavailable.metadata("")
-			}
-			return usageAvailable.metadata("")
-		}
-	}
-	return usageUnconfigured.metadata("")
-}
-
 func (s *Server) requireMiniMaxAccount(w http.ResponseWriter) bool {
 	w.Header().Set("Cache-Control", "no-store")
-	if s.minimaxUsageMetadata().availability() != usageAvailable {
+	if s.accountUsageMetadata(minimaxCodeBackendName).availability() != usageAvailable {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "MiniMax Code account is unavailable; enable the backend and sign in."})
 		return false
 	}

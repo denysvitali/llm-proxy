@@ -116,7 +116,7 @@ func TestMiniMaxAccountEndpoints(t *testing.T) {
 	// The claim invalidated both snapshots, so this read reaches upstream.
 	failAccount.Store(true)
 	rec = request(http.MethodGet, "/api/minimax-code/usage")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"accountError"`) || !strings.Contains(rec.Body.String(), `"checkin"`) {
+	if !responseHas(rec, http.StatusOK, `"accountError"`, `"checkin"`) {
 		t.Fatalf("partial failure: %d %s", rec.Code, rec.Body.String())
 	}
 	// A failed half is not cached; the good half stays served until it

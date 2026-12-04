@@ -101,6 +101,19 @@ func postOpenAI(t *testing.T, s *Server, path, body string) *httptest.ResponseRe
 	return rec
 }
 
+// requireClientEncoding fails unless rec is a complete SSE stream containing
+// streamEnd (streaming) or a valid JSON body (buffered).
+func requireClientEncoding(t *testing.T, rec *httptest.ResponseRecorder, streaming bool, streamEnd string) {
+	t.Helper()
+	if streaming {
+		if rec.Header().Get("Content-Type") != "text/event-stream" || !strings.Contains(rec.Body.String(), streamEnd) {
+			t.Fatalf("incomplete client stream: %s", rec.Body)
+		}
+	} else if !json.Valid(rec.Body.Bytes()) {
+		t.Fatalf("invalid client JSON: %s", rec.Body)
+	}
+}
+
 func TestChatCompletionsPassthroughStreamsAndRewritesModel(t *testing.T) {
 	fb := &fakeOABackend{
 		name:   "fakeoa",
@@ -555,37 +568,26 @@ func TestChatCompletionsUpstreamEmptyErrorSynthesized(t *testing.T) {
 		}
 	})
 }
-func TestChatCompletionsGarbageEnvelope(t *testing.T) {
-	fb := &fakeOABackend{name: "fakeoa"}
-	s := newOATestServer(t, fb, nil)
 
-	rec := postOpenAI(t, s, "/v1/chat/completions", `{not-json`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
-	}
-	var body openAIErrorBody
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode error body: %v", err)
-	}
-	if body.Error.Type != "invalid_request_error" {
-		t.Errorf("type = %q, want invalid_request_error", body.Error.Type)
-	}
-}
-
-func TestResponsesGarbageEnvelope(t *testing.T) {
-	fb := &fakeOABackend{name: "fakeoa"}
-	s := newOATestServer(t, fb, nil)
-
-	rec := postOpenAI(t, s, "/v1/responses", `@@@`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
-	}
-	var body openAIErrorBody
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode error body: %v", err)
-	}
-	if body.Error.Type != "invalid_request_error" {
-		t.Errorf("type = %q, want invalid_request_error", body.Error.Type)
+func TestOpenAIGarbageEnvelope(t *testing.T) {
+	for _, tt := range []struct{ path, body string }{
+		{"/v1/chat/completions", `{not-json`},
+		{"/v1/responses", `@@@`},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			s := newOATestServer(t, &fakeOABackend{name: "fakeoa"}, nil)
+			rec := postOpenAI(t, s, tt.path, tt.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
+			}
+			var body openAIErrorBody
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode error body: %v", err)
+			}
+			if body.Error.Type != "invalid_request_error" {
+				t.Errorf("type = %q, want invalid_request_error", body.Error.Type)
+			}
+		})
 	}
 }
 

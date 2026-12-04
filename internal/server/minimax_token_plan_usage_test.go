@@ -2,9 +2,9 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,17 +27,7 @@ func TestMiniMaxTokenPlanUsageEndpoint(t *testing.T) {
 		fetches++
 		return mtpbackend.Usage{FetchedAt: time.Now(), Quota: &minimaxcode.AccountQuota{FiveHour: minimaxcode.QuotaWindow{RemainingPercent: &remaining}}}, nil
 	}}
-	var usage mtpbackend.Usage
-	for range 2 {
-		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/minimax-token-plan/usage", nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &usage); err != nil {
-			t.Fatal(err)
-		}
-	}
+	usage := readUsageTwice[mtpbackend.Usage](t, s, "/api/minimax-token-plan/usage")
 	if fetches != 1 || usage.Quota == nil || *usage.Quota.FiveHour.RemainingPercent != 60 {
 		t.Fatalf("fetches = %d, usage = %+v", fetches, usage)
 	}
@@ -52,7 +42,7 @@ func TestMiniMaxTokenPlanUsageEndpoint(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
-	if !contains(rec.Body.String(), `"minimaxTokenPlanUsage":{"configured":true,"available":true}`) {
+	if !strings.Contains(rec.Body.String(), `"minimaxTokenPlanUsage":{"configured":true,"available":true}`) {
 		t.Errorf("overview missing usage metadata: %s", rec.Body.String())
 	}
 }

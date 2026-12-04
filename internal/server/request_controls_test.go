@@ -133,36 +133,44 @@ func TestRequestPipelineGenerationControls(t *testing.T) {
 			{"one token limit", `"` + api.limit + `":1`, true},
 		} {
 			t.Run(string(api.kind)+"/"+controls.name, func(t *testing.T) {
-				fb := &fakeOABackend{name: "native", body: `{"ok":true}`, kinds: map[backend.Kind]bool{api.kind: true}}
-				s := newOATestServer(t, fb, map[string]config.ModelRoute{"alias": {Backend: "native", Model: "upstream"}})
-				body := `{"model":"alias","stream":false,` + api.input + `,` + controls.fields + `}`
-				rec := postOpenAI(t, s, api.path, body)
-				if controls.valid {
-					if rec.Code != http.StatusOK {
-						t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-					}
-					request := fb.lastRequest()
-					if request == nil || string(request.RawBody) != strings.Replace(body, `"alias"`, `"upstream"`, 1) {
-						t.Fatalf("valid native bytes changed: %+v", request)
-					}
-					return
-				}
-				if rec.Code != http.StatusBadRequest || fb.lastRequest() != nil {
-					t.Fatalf("invalid controls dispatched or accepted: status = %d, body = %s", rec.Code, rec.Body.String())
-				}
-				var response struct {
-					Type  string `json:"type"`
-					Error struct {
-						Type string `json:"type"`
-					} `json:"error"`
-				}
-				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-					t.Fatal(err)
-				}
-				if response.Error.Type != "invalid_request_error" || api.kind == backend.KindAnthropic && response.Type != "error" {
-					t.Fatalf("incorrect client error envelope: %s", rec.Body.String())
-				}
+				requireNativeValidation(t, api.kind, api.path, `{"model":"alias","stream":false,`+api.input+`,`+controls.fields+`}`, controls.valid)
 			})
 		}
+	}
+}
+
+// requireNativeValidation posts body (model "alias") to a backend that speaks
+// kind natively. A valid body must reach the backend byte-for-byte except for
+// the model rewrite; an invalid one must be rejected, undispatched, with an
+// invalid_request_error in the client's dialect.
+func requireNativeValidation(t *testing.T, kind backend.Kind, path, body string, valid bool) {
+	t.Helper()
+	fb := &fakeOABackend{name: "native", body: `{"ok":true}`, kinds: map[backend.Kind]bool{kind: true}}
+	s := newOATestServer(t, fb, map[string]config.ModelRoute{"alias": {Backend: "native", Model: "upstream"}})
+	rec := postOpenAI(t, s, path, body)
+	if valid {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		request := fb.lastRequest()
+		if request == nil || string(request.RawBody) != strings.Replace(body, `"alias"`, `"upstream"`, 1) {
+			t.Fatalf("valid native bytes changed: %+v", request)
+		}
+		return
+	}
+	if rec.Code != http.StatusBadRequest || fb.lastRequest() != nil {
+		t.Fatalf("invalid request dispatched or accepted: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Error.Type != "invalid_request_error" || kind == backend.KindAnthropic && response.Type != "error" {
+		t.Fatalf("incorrect client error envelope: %s", rec.Body.String())
 	}
 }

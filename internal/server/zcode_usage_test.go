@@ -4,11 +4,29 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	zcodebackend "github.com/denysvitali/llm-proxy/internal/backend/zcode"
 	"github.com/denysvitali/llm-proxy/internal/config"
 )
+
+// newSignedInZCodeServer serves an enabled zcode backend whose signed-in
+// account manager talks to upstream.
+func newSignedInZCodeServer(t *testing.T, upstream *httptest.Server) *Server {
+	t.Helper()
+	manager := zcodebackend.NewManager(filepath.Join(t.TempDir(), "zcode-auth.json"))
+	manager.Issuer = upstream.URL
+	manager.HTTPClient = upstream.Client()
+	if err := manager.Store.Save(&zcodebackend.Credentials{AccessToken: "test-token"}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewWithDependencies(Dependencies{
+		Config: &config.Config{Backends: []config.BackendConfig{{Type: "zcode"}}},
+		Logger: quietLogger(), Accounts: AccountProviders{ZCode: manager},
+	})
+	return s
+}
 
 func TestZcodeUsageEndpoint(t *testing.T) {
 	isolatePrometheus(t)
@@ -21,16 +39,7 @@ func TestZcodeUsageEndpoint(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	manager := zcodebackend.NewManager(filepath.Join(t.TempDir(), "zcode-auth.json"))
-	manager.Issuer = upstream.URL
-	manager.HTTPClient = upstream.Client()
-	if err := manager.Store.Save(&zcodebackend.Credentials{AccessToken: "test-token"}); err != nil {
-		t.Fatal(err)
-	}
-	s := NewWithDependencies(Dependencies{
-		Config: &config.Config{Backends: []config.BackendConfig{{Type: "zcode"}}},
-		Logger: quietLogger(), Accounts: AccountProviders{ZCode: manager},
-	})
+	s := newSignedInZCodeServer(t, upstream)
 
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/zcode/usage", nil))
@@ -38,7 +47,7 @@ func TestZcodeUsageEndpoint(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	for _, want := range []string{`"plan_id":"start-plan"`, `"used_units":1200000`, `"available_units":1800000`, `"fetchedAt":`} {
-		if !contains(rec.Body.String(), want) {
+		if !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("body missing %s: %s", want, rec.Body.String())
 		}
 	}
@@ -47,23 +56,13 @@ func TestZcodeUsageEndpoint(t *testing.T) {
 	}
 }
 
-func TestZcodeUsageEndpointUnavailable(t *testing.T) {
+func TestZcodeUsageEndpointsUnavailable(t *testing.T) {
 	isolatePrometheus(t)
 	s := New(&config.Config{}, quietLogger(), nil, nil)
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/zcode/usage", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestZcodeQuotaEndpointUnavailable(t *testing.T) {
-	isolatePrometheus(t)
-	s := New(&config.Config{}, quietLogger(), nil, nil)
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/zcode/quota", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	for _, path := range []string{"/api/zcode/usage", "/api/zcode/quota"} {
+		if rec := httptestGet(t, s, path); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s status = %d, body = %s", path, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -80,16 +79,7 @@ func TestZcodeQuotaEndpoints(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	manager := zcodebackend.NewManager(filepath.Join(t.TempDir(), "zcode-auth.json"))
-	manager.Issuer = upstream.URL
-	manager.HTTPClient = upstream.Client()
-	if err := manager.Store.Save(&zcodebackend.Credentials{AccessToken: "test-token"}); err != nil {
-		t.Fatal(err)
-	}
-	s := NewWithDependencies(Dependencies{
-		Config: &config.Config{Backends: []config.BackendConfig{{Type: "zcode"}}},
-		Logger: quietLogger(), Accounts: AccountProviders{ZCode: manager},
-	})
+	s := newSignedInZCodeServer(t, upstream)
 
 	for _, path := range []string{"/api/zcode/quota", "/api/zcode/balance"} {
 		rec := httptest.NewRecorder()
@@ -98,7 +88,7 @@ func TestZcodeQuotaEndpoints(t *testing.T) {
 			t.Fatalf("%s status = %d, body = %s", path, rec.Code, rec.Body.String())
 		}
 		for _, want := range []string{`"plan_id":"start-plan"`, `"remaining_units":1800000`, `"fetchedAt":`} {
-			if !contains(rec.Body.String(), want) {
+			if !strings.Contains(rec.Body.String(), want) {
 				t.Fatalf("%s body missing %s: %s", path, want, rec.Body.String())
 			}
 		}

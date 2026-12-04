@@ -87,6 +87,22 @@ func (m usageMetadata) availability() usageAvailability {
 	}
 }
 
+// accountUsageMetadata reports whether the dashboard should render the usage
+// card of a subscription account whose provider key is its backend type. It is
+// local so an account-service outage cannot delay the dashboard shell; the
+// card's own request surfaces upstream failures.
+func (s *Server) accountUsageMetadata(backendType string) usageMetadata {
+	for _, bc := range s.cfg.Backends {
+		if bc.Type == backendType && bc.IsEnabled() {
+			if provider, ok := s.accountProviders[backendType]; !ok || !provider.configured() {
+				return usageUnavailable.metadata("")
+			}
+			return usageAvailable.metadata("")
+		}
+	}
+	return usageUnconfigured.metadata("")
+}
+
 // overviewRoute is one configured route. An empty Upstream means the requested
 // model name is forwarded unchanged.
 type overviewRoute struct {
@@ -170,9 +186,9 @@ func (s *Server) buildOverviewPage(r *http.Request) overviewPage {
 		page.Backends = append(page.Backends, entry)
 	}
 
-	page.GrokUsage = s.grokUsageMetadata()
-	page.ZcodeUsage = s.zcodeUsageMetadata()
-	page.MiniMaxUsage = s.minimaxUsageMetadata()
+	page.GrokUsage = s.accountUsageMetadata(grokUsageBackendName)
+	page.ZcodeUsage = s.accountUsageMetadata(zcodeUsageBackendName)
+	page.MiniMaxUsage = s.accountUsageMetadata(minimaxCodeBackendName)
 	page.OpenDesign = s.openDesignUsageMetadata()
 	page.ZaiUsage = s.zaiUsage.metadata()
 	page.MiniMaxTokenPlanUsage = s.minimaxTokenPlanUsage.metadata()

@@ -9,32 +9,39 @@ import (
 )
 
 func TestManagerUsage(t *testing.T) {
+	// Each dashboard endpoint must carry one query parameter and one identity
+	// header; the body is the canned upstream response.
+	type endpoint struct {
+		query, queryWant, header, headerWant, body string
+	}
+	endpoints := map[string]endpoint{
+		"/user": {
+			"include", "subscription", "Authorization", "Bearer test-token",
+			`{"data":{"user":{"id":"user-1","email":"person@example.com","firstName":"Test","lastName":"User","subscription":{"tier":"super"}}}}`,
+		},
+		"/billing": {
+			"format", "credits", "X-Userid", "user-1",
+			`{"data":{"billing":{"credits":{"creditUsagePercent":42.5,"monthlyLimit":10000,"used":4250,"prepaidBalance":250,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY","start":"2026-08-01","end":"2026-09-01"}}}}}`,
+		},
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("x-grok-client-version"); got != "1.0.13" {
 			t.Errorf("x-grok-client-version = %q, want 1.0.13", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/user":
-			if got := r.URL.Query().Get("include"); got != "subscription" {
-				t.Errorf("include = %q, want subscription", got)
-			}
-			if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
-				t.Errorf("Authorization = %q", got)
-			}
-			_, _ = w.Write([]byte(`{"data":{"user":{"id":"user-1","email":"person@example.com","firstName":"Test","lastName":"User","subscription":{"tier":"super"}}}}`))
-		case "/billing":
-			if got := r.URL.Query().Get("format"); got != "credits" {
-				t.Errorf("format = %q, want credits", got)
-			}
-			if got := r.Header.Get("X-Userid"); got != "user-1" {
-				t.Errorf("x-userid = %q, want user-1", got)
-			}
-			_, _ = w.Write([]byte(`{"data":{"billing":{"credits":{"creditUsagePercent":42.5,"monthlyLimit":10000,"used":4250,"prepaidBalance":250,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY","start":"2026-08-01","end":"2026-09-01"}}}}}`))
-		default:
+		ep, ok := endpoints[r.URL.Path]
+		if !ok {
 			t.Errorf("unexpected path %q", r.URL.Path)
 			http.NotFound(w, r)
+			return
 		}
+		if got := r.URL.Query().Get(ep.query); got != ep.queryWant {
+			t.Errorf("%s %s = %q, want %q", r.URL.Path, ep.query, got, ep.queryWant)
+		}
+		if got := r.Header.Get(ep.header); got != ep.headerWant {
+			t.Errorf("%s %s = %q, want %q", r.URL.Path, ep.header, got, ep.headerWant)
+		}
+		_, _ = w.Write([]byte(ep.body))
 	}))
 	defer server.Close()
 

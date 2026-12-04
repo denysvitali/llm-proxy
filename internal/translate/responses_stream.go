@@ -474,18 +474,60 @@ type chatChunkToolCall struct {
 	Function chatFuncOut `json:"function"`
 }
 
+// chatChunkSink writes OpenAI chat-completions chunks for one streamed
+// completion. It is shared by every translator that emits chat streams; after
+// the first write error it drops further output and keeps that error.
+type chatChunkSink struct {
+	writer   io.Writer
+	flush    func()
+	model    string
+	id       string
+	created  int64
+	writeErr error
+}
+
+func newChatChunkSink(writer io.Writer, flush func(), model string) chatChunkSink {
+	return chatChunkSink{
+		writer:  writer,
+		flush:   flush,
+		model:   model,
+		id:      responseID("", "chatcmpl_"),
+		created: time.Now().Unix(),
+	}
+}
+
+// writeChunk emits one single-choice chunk carrying delta, finishReason and
+// (on the final chunk) usage.
+func (c *chatChunkSink) writeChunk(delta chatDeltaOut, finishReason *string, usage *chatUsageOut) {
+	c.writeData(chatChunk{
+		ID:      c.id,
+		Object:  "chat.completion.chunk",
+		Created: c.created,
+		Model:   c.model,
+		Choices: []chatChunkChoice{{Index: 0, Delta: delta, FinishReason: finishReason}},
+		Usage:   usage,
+	})
+}
+
+func (c *chatChunkSink) writeData(payload any) {
+	if c.writeErr == nil {
+		c.writeErr = writeStreamFrame(c.writer, c.flush, "", payload)
+	}
+}
+
+func (c *chatChunkSink) writeString(text string) {
+	if c.writeErr == nil {
+		c.writeErr = writeStreamBytes(c.writer, c.flush, []byte(text))
+	}
+}
+
 // ChatResponsesStreamWriter converts an OpenAI Responses SSE stream into
 // OpenAI chat-completions chunks terminated by [DONE].
 type ChatResponsesStreamWriter struct {
-	writer  io.Writer
-	flush   func()
-	model   string
-	id      string
-	created int64
+	chatChunkSink
 
 	phase      responsesWriterPhase
 	failure    error
-	writeErr   error
 	state      responsesStreamState
 	stopReason string
 	usage      *chatUsageOut
@@ -497,12 +539,8 @@ type ChatResponsesStreamWriter struct {
 
 func ChatStreamFromResponses(writer io.Writer, flush func(), model string) *ChatResponsesStreamWriter {
 	return &ChatResponsesStreamWriter{
-		writer:    writer,
-		flush:     flush,
-		model:     model,
-		id:        responseID("", "chatcmpl_"),
-		created:   time.Now().Unix(),
-		toolIndex: map[int]int{},
+		chatChunkSink: newChatChunkSink(writer, flush, model),
+		toolIndex:     map[int]int{},
 	}
 }
 
@@ -641,19 +679,7 @@ func (c *ChatResponsesStreamWriter) emitChunk(delta chatDeltaOut, finishReason *
 	if !c.phase.started() {
 		c.ensureStarted("", "")
 	}
-	c.writeData(chatChunk{
-		ID:      c.id,
-		Object:  "chat.completion.chunk",
-		Created: c.created,
-		Model:   c.model,
-		Choices: []chatChunkChoice{{Index: 0, Delta: delta, FinishReason: finishReason}},
-	})
-}
-
-func (c *ChatResponsesStreamWriter) writeData(payload any) {
-	if c.writeErr == nil {
-		c.writeErr = writeStreamFrame(c.writer, c.flush, "", payload)
-	}
+	c.writeChunk(delta, finishReason, nil)
 }
 
 // Finish emits the terminating finish_reason chunk and [DONE]. It is safe to
@@ -672,15 +698,7 @@ func (c *ChatResponsesStreamWriter) Finish() {
 		}
 	}
 	finishReason := reason
-	chunk := chatChunk{
-		ID:      c.id,
-		Object:  "chat.completion.chunk",
-		Created: c.created,
-		Model:   c.model,
-		Choices: []chatChunkChoice{{Index: 0, FinishReason: &finishReason}},
-		Usage:   c.usage,
-	}
-	c.writeData(chunk)
+	c.writeChunk(chatDeltaOut{}, &finishReason, c.usage)
 	c.writeString("data: [DONE]\n\n")
 }
 
@@ -703,10 +721,4 @@ func (c *ChatResponsesStreamWriter) Fail(message string) {
 		"type":    errType,
 		"code":    code,
 	}})
-}
-
-func (c *ChatResponsesStreamWriter) writeString(text string) {
-	if c.writeErr == nil {
-		c.writeErr = writeStreamBytes(c.writer, c.flush, []byte(text))
-	}
 }

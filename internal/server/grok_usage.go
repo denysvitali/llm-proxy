@@ -24,20 +24,6 @@ func (s *Server) handleGrokUsage(w http.ResponseWriter, r *http.Request) {
 
 var errUsageUnavailable = errors.New("grok account usage is unavailable")
 
-// grokUsageMetadata is local so an account-service outage cannot delay the
-// dashboard shell; the usage card reports read failures itself.
-func (s *Server) grokUsageMetadata() usageMetadata {
-	for _, bc := range s.cfg.Backends {
-		if bc.Type == grokUsageBackendName && bc.IsEnabled() {
-			if s.accounts.Grok == nil || !s.accounts.Grok.HasSession() {
-				return usageUnavailable.metadata("")
-			}
-			return usageAvailable.metadata("")
-		}
-	}
-	return usageUnconfigured.metadata("")
-}
-
 func grokUsageBaseURL(backends []config.BackendConfig) string {
 	for _, backendConfig := range backends {
 		if backendConfig.Type != grokUsageBackendName {

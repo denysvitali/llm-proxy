@@ -96,16 +96,20 @@ func TestKeysCreateKeyReturnsPlaintext(t *testing.T) {
 	}
 }
 
-func TestKeysCreateKeyForUnknownUserErrors(t *testing.T) {
-	rootCmd.SetArgs(nil)
-	store := newStorePath(t)
-	rootCmd.SetArgs([]string{"keys", "create", "nobody", "--store", store})
-	err := rootCmd.Execute()
-	if err == nil {
-		t.Fatal("create for unknown user returned nil error")
-	}
-	if !strings.Contains(err.Error(), "not found") {
-		t.Errorf("error = %q, want %q", err, "not found")
+func TestKeysUnknownUserErrors(t *testing.T) {
+	for _, sub := range []string{"create", "list"} {
+		t.Run(sub, func(t *testing.T) {
+			rootCmd.SetArgs(nil)
+			store := newStorePath(t)
+			rootCmd.SetArgs([]string{"keys", sub, "nobody", "--store", store})
+			err := rootCmd.Execute()
+			if err == nil {
+				t.Fatalf("keys %s for unknown user returned nil error", sub)
+			}
+			if !strings.Contains(err.Error(), "not found") {
+				t.Errorf("error = %q, want %q", err, "not found")
+			}
+		})
 	}
 }
 
@@ -128,19 +132,6 @@ func TestKeysList(t *testing.T) {
 	out := stdout.String()
 	if !strings.Contains(out, "ID") || !strings.Contains(out, "NAME") || !strings.Contains(out, "CREATED") || !strings.Contains(out, "STATUS") {
 		t.Errorf("list header missing in output = %q", out)
-	}
-}
-
-func TestKeysListUnknownUserErrors(t *testing.T) {
-	rootCmd.SetArgs(nil)
-	store := newStorePath(t)
-	rootCmd.SetArgs([]string{"keys", "list", "nobody", "--store", store})
-	err := rootCmd.Execute()
-	if err == nil {
-		t.Fatal("list unknown user returned nil error")
-	}
-	if !strings.Contains(err.Error(), "not found") {
-		t.Errorf("error = %q, want %q", err, "not found")
 	}
 }
 

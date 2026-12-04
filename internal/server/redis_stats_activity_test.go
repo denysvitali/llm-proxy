@@ -157,25 +157,26 @@ func TestRedisActivityRetentionPreservesFailureDetails(t *testing.T) {
 	}
 }
 
+// requireEmptyActivity checks that both activity feeds serve empty arrays.
+func requireEmptyActivity(t *testing.T, st *Stats, label string) {
+	t.Helper()
+	for path, want := range map[string]string{"/api/stats/errors": `{"errors":[]}`, "/api/requests": `{"requests":[]}`} {
+		w := activityResponse(st, path, "", context.Background())
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
+			t.Fatalf("%s %s: status=%d body=%s", label, path, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestRedisActivityNamespaceIsolationAndEmptyShape(t *testing.T) {
 	mini := miniredis.RunT(t)
 	first, isolated := activityStats(t, mini, "first:"), activityStats(t, mini, "isolated:")
 	local := newStats(prometheus.NewRegistry(), config.StatsConfig{})
 	for _, st := range []*Stats{first, isolated, local} {
-		for path, want := range map[string]string{"/api/stats/errors": `{"errors":[]}`, "/api/requests": `{"requests":[]}`} {
-			w := activityResponse(st, path, "", context.Background())
-			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
-				t.Fatalf("empty %s: status=%d body=%s", path, w.Code, w.Body.String())
-			}
-		}
+		requireEmptyActivity(t, st, "empty")
 	}
 	req := recordActivity(first, time.Now(), false)
-	for path, want := range map[string]string{"/api/stats/errors": `{"errors":[]}`, "/api/requests": `{"requests":[]}`} {
-		w := activityResponse(isolated, path, "", context.Background())
-		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
-			t.Fatalf("namespace leak %s: status=%d body=%s", path, w.Code, w.Body.String())
-		}
-	}
+	requireEmptyActivity(t, isolated, "namespace leak")
 	w := activityResponse(isolated, "/api/requests/"+req.ID, req.ID, context.Background())
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("namespace detail leak: status=%d body=%s", w.Code, w.Body.String())

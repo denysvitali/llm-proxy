@@ -736,14 +736,20 @@ type chatChoiceOut struct {
 	FinishReason string         `json:"finish_reason"`
 }
 
-type chatMessageOut struct {
-	Role             string            `json:"role"`
-	Content          string            `json:"content"`
-	ContentPresent   bool              `json:"-"`
-	Refusal          *string           `json:"refusal,omitempty"`
-	ReasoningContent string            `json:"reasoning_content,omitempty"`
-	ToolCalls        []chatToolCallOut `json:"tool_calls,omitempty"`
+// chatMessage is an OpenAI chat-completions message, generic over its tool
+// call shape so upstream decoding and client encoding share one definition
+// (and one UnmarshalJSON).
+type chatMessage[ToolCall any] struct {
+	Role             string     `json:"role"`
+	Content          string     `json:"content"`
+	ContentPresent   bool       `json:"-"`
+	Refusal          *string    `json:"refusal,omitempty"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 }
+
+// chatMessageOut is a chat message emitted to clients.
+type chatMessageOut = chatMessage[chatToolCallOut]
 
 type chatToolCallOut struct {
 	ID       string      `json:"id"`

@@ -11,9 +11,7 @@ import (
 )
 
 func newZaiUsageCache(backends []config.BackendConfig) *apiKeyUsageCache[zaibackend.Usage] {
-	return newAPIKeyUsageCache(backends, "zai", func(baseURL, key string) func(context.Context) (zaibackend.Usage, error) {
-		return zaibackend.New(baseURL, key).Usage
-	})
+	return newAPIKeyUsageCache[zaibackend.Usage](backends, "zai", zaibackend.New)
 }
 
 func (s *Server) handleZaiUsage(w http.ResponseWriter, r *http.Request) {

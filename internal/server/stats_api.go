@@ -12,30 +12,39 @@ func (s *Server) handleStats(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"models": s.stats.snapshot()})
 }
 
+// writeHistoryUnavailable reports that shared (Redis) request history could
+// not be read.
+func writeHistoryUnavailable(w http.ResponseWriter) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "shared request history unavailable"})
+}
+
 // handleStatsErrors serves GET /api/stats/errors with the most recent
 // upstream failures (newest first), for the dashboard's error feed.
 func (s *Server) handleStatsErrors(w http.ResponseWriter, r *http.Request) {
 	events, err := s.stats.recentUpstreamErrors(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "shared request history unavailable"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"errors": events})
+	writeActivityFeed(w, "errors", events, err)
 }
 
+// handleRequests serves GET /api/requests with the newest-first request feed.
 func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 	requests, err := s.stats.recentRequests(r.Context())
+	writeActivityFeed(w, "requests", requests, err)
+}
+
+// writeActivityFeed writes one recent-activity feed as {key: items}, or 503
+// when shared history could not be read.
+func writeActivityFeed[T any](w http.ResponseWriter, key string, items []T, err error) {
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "shared request history unavailable"})
+		writeHistoryUnavailable(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"requests": requests})
+	writeJSON(w, http.StatusOK, map[string]any{key: items})
 }
 
 func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	req, ok, err := s.stats.request(r.Context(), r.PathValue("id"))
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "shared request history unavailable"})
+		writeHistoryUnavailable(w)
 		return
 	}
 	if !ok {

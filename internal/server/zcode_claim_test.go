@@ -45,7 +45,7 @@ func TestZCodeClaimMissingVerificationIsKnownPreflightFailure(t *testing.T) {
 	s := NewWithDependencies(Dependencies{Config: &config.Config{}, Logger: quietLogger(), Accounts: AccountProviders{ZCode: manager}})
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/zcode/claim", strings.NewReader(`{"plan_id":"current-plan"}`)))
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"failure_kind":"captcha"`) || !strings.Contains(rec.Body.String(), `"plan_id":"current-plan"`) {
+	if !responseHas(rec, http.StatusBadRequest, `"failure_kind":"captcha"`, `"plan_id":"current-plan"`) {
 		t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
 	}
 }

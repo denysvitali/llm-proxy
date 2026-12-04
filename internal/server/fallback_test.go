@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -202,42 +203,35 @@ func TestQualifiedIDMissingFromCatalogIsForwarded(t *testing.T) {
 }
 
 // TestRetryAttemptsConfigured: backends[].retry_attempts caps the extra
-// connect-phase attempts; with 2 the third failure is the one the client
-// sees, relayed like any exhausted single-backend proxy would.
+// connect-phase attempts; the last failure is the one the client sees, relayed
+// like any exhausted single-backend proxy would. An explicit zero keeps one
+// client request to one upstream call; an omitted setting still uses the
+// default retry budget.
 func TestRetryAttemptsConfigured(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		primary := newNamedScripted("fake", backend.KindOpenAIChat,
-			step{resp: unavailableResponse(http.StatusServiceUnavailable, `{"error":{"message":"down"}}`)})
-		s := newFallbackServer(t, primary, newNamedScripted("second", backend.KindOpenAIChat),
-			config.BackendConfig{Type: "fake", APIKey: "k", RetryAttempts: intPtr(2)}, nil)
+	for _, tt := range []struct {
+		retryAttempts int
+		wantCalls     int
+	}{
+		{retryAttempts: 2, wantCalls: 3},
+		{retryAttempts: 0, wantCalls: 1},
+	} {
+		t.Run(fmt.Sprintf("retry_attempts=%d", tt.retryAttempts), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				primary := newNamedScripted("fake", backend.KindOpenAIChat,
+					step{resp: unavailableResponse(http.StatusServiceUnavailable, `{"error":{"message":"down"}}`)})
+				s := newFallbackServer(t, primary, newNamedScripted("second", backend.KindOpenAIChat),
+					config.BackendConfig{Type: "fake", APIKey: "k", RetryAttempts: intPtr(tt.retryAttempts)}, nil)
 
-		rec := postMsg(t, s, "/v1/messages", anthropicStreamRequest)
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Fatalf("status = %d, want 503 relayed", rec.Code)
-		}
-		if primary.callCount() != 3 {
-			t.Fatalf("primary attempts = %d, want 3 (1 + retry_attempts)", primary.callCount())
-		}
-	})
-}
-
-// TestRetryAttemptsExplicitZero keeps one client request to one upstream call.
-// An omitted setting still uses the default retry budget.
-func TestRetryAttemptsExplicitZero(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		primary := newNamedScripted("fake", backend.KindOpenAIChat,
-			step{resp: unavailableResponse(http.StatusServiceUnavailable, `{"error":{"message":"down"}}`)})
-		s := newFallbackServer(t, primary, newNamedScripted("second", backend.KindOpenAIChat),
-			config.BackendConfig{Type: "fake", APIKey: "k", RetryAttempts: intPtr(0)}, nil)
-
-		rec := postMsg(t, s, "/v1/messages", anthropicStreamRequest)
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Fatalf("status = %d, want 503 relayed", rec.Code)
-		}
-		if primary.callCount() != 1 {
-			t.Fatalf("primary attempts = %d, want 1", primary.callCount())
-		}
-	})
+				rec := postMsg(t, s, "/v1/messages", anthropicStreamRequest)
+				if rec.Code != http.StatusServiceUnavailable {
+					t.Fatalf("status = %d, want 503 relayed", rec.Code)
+				}
+				if primary.callCount() != tt.wantCalls {
+					t.Fatalf("primary attempts = %d, want %d (1 + retry_attempts)", primary.callCount(), tt.wantCalls)
+				}
+			})
+		})
+	}
 }
 
 func intPtr(v int) *int { return &v }

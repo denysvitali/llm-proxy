@@ -2,10 +2,10 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,17 +28,7 @@ func TestOpenDesignUsageEndpoint(t *testing.T) {
 		}, nil
 	}}
 
-	var view openDesignUsageView
-	for range 2 {
-		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/opendesign/usage", nil))
-		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-			t.Fatal(err)
-		}
-	}
+	view := readUsageTwice[openDesignUsageView](t, s, "/api/opendesign/usage")
 	if fetches != 1 {
 		t.Errorf("fetches = %d, want 1 within the TTL", fetches)
 	}
@@ -55,7 +45,7 @@ func TestOpenDesignUsageEndpoint(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
-	if !contains(rec.Body.String(), `"openDesignUsage":{"configured":true,"available":true}`) {
+	if !strings.Contains(rec.Body.String(), `"openDesignUsage":{"configured":true,"available":true}`) {
 		t.Errorf("overview missing usage metadata: %s", rec.Body.String())
 	}
 }
@@ -69,7 +59,7 @@ func TestOpenDesignUsageErrors(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
-	if !contains(rec.Body.String(), `"openDesignUsage":{"configured":false,"available":false}`) {
+	if !strings.Contains(rec.Body.String(), `"openDesignUsage":{"configured":false,"available":false}`) {
 		t.Errorf("overview should report usage unconfigured: %s", rec.Body.String())
 	}
 

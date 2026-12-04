@@ -672,14 +672,20 @@ func TestResponsesStreamWriter(t *testing.T) {
 	}
 }
 
-// TestResponsesStreamWriterItemArgumentsOnDone covers Responses upstreams that
-// carry complete function-call arguments on the output item instead of
-// streaming response.function_call_arguments.delta events. Without the item
-// fallback the tool_use block ships with input:{}, and the client's schema
-// validation rejects the call — the failure mode of session
-// c4c6df72dd26c87dbfa9a6985, where every later tool call arrived this way.
-func TestResponsesStreamWriterItemArgumentsOnDone(t *testing.T) {
-	stream := `data: {"type":"response.created","response":{"id":"resp_a1","model":"m"}}
+// TestResponsesStreamWriterItemArguments covers Responses upstreams that carry
+// complete function-call arguments on the output item instead of (or as well
+// as) streaming response.function_call_arguments.delta events.
+func TestResponsesStreamWriterItemArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name, stream, want string
+	}{
+		{
+			// Without the item fallback the tool_use block ships with
+			// input:{}, and the client's schema validation rejects the call —
+			// the failure mode of session c4c6df72dd26c87dbfa9a6985, where
+			// every later tool call arrived this way.
+			name: "on done",
+			stream: `data: {"type":"response.created","response":{"id":"resp_a1","model":"m"}}
 
 data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_a1","name":"prometheus_query"}}
 
@@ -687,24 +693,13 @@ data: {"type":"response.output_item.done","output_index":0,"item":{"type":"funct
 
 data: {"type":"response.completed","response":{"id":"resp_a1","status":"completed"}}
 
-`
-	var buffer bytes.Buffer
-	writer := NewResponsesStreamWriter(&buffer, nil, "m", false)
-	if err := writer.Consume(strings.NewReader(stream)); err != nil {
-		t.Fatalf("Consume: %v", err)
-	}
-	writer.Finish()
-
-	got := accumulateJSONArgs(t, buffer.String())
-	if got != `{"query":"up"}` {
-		t.Fatalf("input_json_delta accumulated to %q, want %q", got, `{"query":"up"}`)
-	}
-}
-
-// TestResponsesStreamWriterItemArgumentsOnAdded covers upstreams that put the
-// complete arguments on output_item.added and never stream deltas.
-func TestResponsesStreamWriterItemArgumentsOnAdded(t *testing.T) {
-	stream := `data: {"type":"response.created","response":{"id":"resp_a2","model":"m"}}
+`,
+			want: `{"query":"up"}`,
+		},
+		{
+			// Complete arguments on output_item.added, never streamed as deltas.
+			name: "on added",
+			stream: `data: {"type":"response.created","response":{"id":"resp_a2","model":"m"}}
 
 data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_a2","name":"search_traces","arguments":"{\"service\":\"happy-server\"}"}}
 
@@ -712,26 +707,16 @@ data: {"type":"response.output_item.done","output_index":0,"item":{"type":"funct
 
 data: {"type":"response.completed","response":{"id":"resp_a2","status":"completed"}}
 
-`
-	var buffer bytes.Buffer
-	writer := NewResponsesStreamWriter(&buffer, nil, "m", false)
-	if err := writer.Consume(strings.NewReader(stream)); err != nil {
-		t.Fatalf("Consume: %v", err)
-	}
-	writer.Finish()
-
-	got := accumulateJSONArgs(t, buffer.String())
-	if got != `{"service":"happy-server"}` {
-		t.Fatalf("input_json_delta accumulated to %q, want %q", got, `{"service":"happy-server"}`)
-	}
-}
-
-// TestResponsesStreamWriterItemArgumentsNotDuplicated: when argument deltas
-// already streamed, the complete arguments on output_item.done must not be
-// emitted again — partial_json fragments concatenate client-side and the input
-// would otherwise become the deltas followed by the full JSON.
-func TestResponsesStreamWriterItemArgumentsNotDuplicated(t *testing.T) {
-	stream := `data: {"type":"response.created","response":{"id":"resp_a3","model":"m"}}
+`,
+			want: `{"service":"happy-server"}`,
+		},
+		{
+			// When argument deltas already streamed, the complete arguments on
+			// output_item.done must not be emitted again — partial_json
+			// fragments concatenate client-side and the input would otherwise
+			// become the deltas followed by the full JSON.
+			name: "not duplicated",
+			stream: `data: {"type":"response.created","response":{"id":"resp_a3","model":"m"}}
 
 data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_a3","name":"get_weather"}}
 
@@ -743,17 +728,22 @@ data: {"type":"response.output_item.done","output_index":0,"item":{"type":"funct
 
 data: {"type":"response.completed","response":{"id":"resp_a3","status":"completed"}}
 
-`
-	var buffer bytes.Buffer
-	writer := NewResponsesStreamWriter(&buffer, nil, "m", false)
-	if err := writer.Consume(strings.NewReader(stream)); err != nil {
-		t.Fatalf("Consume: %v", err)
-	}
-	writer.Finish()
+`,
+			want: `{"city":"SF"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buffer bytes.Buffer
+			writer := NewResponsesStreamWriter(&buffer, nil, "m", false)
+			if err := writer.Consume(strings.NewReader(tc.stream)); err != nil {
+				t.Fatalf("Consume: %v", err)
+			}
+			writer.Finish()
 
-	got := accumulateJSONArgs(t, buffer.String())
-	if got != `{"city":"SF"}` {
-		t.Fatalf("input_json_delta accumulated to %q, want %q", got, `{"city":"SF"}`)
+			if got := accumulateJSONArgs(t, buffer.String()); got != tc.want {
+				t.Fatalf("input_json_delta accumulated to %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

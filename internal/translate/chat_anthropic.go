@@ -463,11 +463,7 @@ func (p anthropicToChatPhase) terminal() bool {
 // ChatStreamFromAnthropic converts an upstream Anthropic SSE stream into
 // OpenAI chat-completions chunks terminated by [DONE].
 type ChatStreamFromAnthropic struct {
-	writer  io.Writer
-	flush   func()
-	model   string
-	id      string
-	created int64
+	chatChunkSink
 
 	phase        anthropicToChatPhase
 	toolSlots    map[int]int // anthropic block index -> client tool_calls index
@@ -476,7 +472,6 @@ type ChatStreamFromAnthropic struct {
 	usage        chatUsageOut
 	messageUsage AnthropicUsage
 	state        anthropicStreamState
-	writeErr     error
 	failure      error
 }
 
@@ -484,12 +479,8 @@ type ChatStreamFromAnthropic struct {
 // writer, flushed after every chunk via flush.
 func NewChatStreamFromAnthropic(writer io.Writer, flush func(), model string) *ChatStreamFromAnthropic {
 	return &ChatStreamFromAnthropic{
-		writer:    writer,
-		flush:     flush,
-		model:     model,
-		id:        responseID("", "chatcmpl_"),
-		created:   time.Now().Unix(),
-		toolSlots: map[int]int{},
+		chatChunkSink: newChatChunkSink(writer, flush, model),
+		toolSlots:     map[int]int{},
 	}
 }
 
@@ -645,25 +636,7 @@ func (c *ChatStreamFromAnthropic) sawTool() bool {
 
 func (c *ChatStreamFromAnthropic) emitChunk(delta chatDeltaOut, finishReason *string) {
 	c.ensureStarted()
-	c.writeData(chatChunk{
-		ID:      c.id,
-		Object:  "chat.completion.chunk",
-		Created: c.created,
-		Model:   c.model,
-		Choices: []chatChunkChoice{{Index: 0, Delta: delta, FinishReason: finishReason}},
-	})
-}
-
-func (c *ChatStreamFromAnthropic) writeData(payload any) {
-	if c.writeErr == nil {
-		c.writeErr = writeStreamFrame(c.writer, c.flush, "", payload)
-	}
-}
-
-func (c *ChatStreamFromAnthropic) writeString(text string) {
-	if c.writeErr == nil {
-		c.writeErr = writeStreamBytes(c.writer, c.flush, []byte(text))
-	}
+	c.writeChunk(delta, finishReason, nil)
 }
 
 // Finish emits the terminating finish_reason chunk and [DONE]. It is safe to
@@ -678,14 +651,7 @@ func (c *ChatStreamFromAnthropic) Finish() {
 		reason = anthropicStopToFinish("", c.sawTool())
 	}
 	finishReason := reason
-	c.writeData(chatChunk{
-		ID:      c.id,
-		Object:  "chat.completion.chunk",
-		Created: c.created,
-		Model:   c.model,
-		Choices: []chatChunkChoice{{Index: 0, FinishReason: &finishReason}},
-		Usage:   &c.usage,
-	})
+	c.writeChunk(chatDeltaOut{}, &finishReason, &c.usage)
 	c.writeString("data: [DONE]\n\n")
 }
 

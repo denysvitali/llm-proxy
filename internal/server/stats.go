@@ -425,14 +425,11 @@ func (st *Stats) recordRequest(req InspectedRequest) {
 	}
 }
 
+// RecentRequests returns a copy of the newest-first inspected request ring.
 func (st *Stats) RecentRequests() []InspectedRequest {
 	st.recentMu.Lock()
 	defer st.recentMu.Unlock()
-	out := make([]InspectedRequest, 0, len(st.inspected))
-	for i := len(st.inspected) - 1; i >= 0; i-- {
-		out = append(out, st.inspected[i])
-	}
-	return out
+	return newestFirst(st.inspected)
 }
 
 func (st *Stats) Request(id string) (InspectedRequest, bool) {
@@ -450,9 +447,14 @@ func (st *Stats) Request(id string) (InspectedRequest, bool) {
 func (st *Stats) RecentUpstreamErrors() []UpstreamErrorEvent {
 	st.recentMu.Lock()
 	defer st.recentMu.Unlock()
-	out := make([]UpstreamErrorEvent, 0, len(st.recent))
-	for i := len(st.recent) - 1; i >= 0; i-- {
-		out = append(out, st.recent[i])
+	return newestFirst(st.recent)
+}
+
+// newestFirst copies an oldest-first ring in reverse order.
+func newestFirst[T any](ring []T) []T {
+	out := make([]T, 0, len(ring))
+	for i := len(ring) - 1; i >= 0; i-- {
+		out = append(out, ring[i])
 	}
 	return out
 }

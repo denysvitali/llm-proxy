@@ -395,56 +395,40 @@ func TestIsEnabledNilMeansTrue(t *testing.T) {
 }
 
 func TestLoadZCodeAutoClaim(t *testing.T) {
-	for _, tc := range []struct {
-		name, yaml, env string
-		want            bool
-	}{
-		{"default", "", "", true},
-		{"file opt out", "zcode_auto_claim: false\n", "", false},
-		{"environment opt out", "", "false", false},
-		{"environment overrides file", "zcode_auto_claim: false\n", "true", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			isolateEnv(t)
-			isolateHome(t)
-			t.Setenv("LLM_PROXY_CONFIG", writeFile(t, "config.yaml", "log_level: warn\n"+tc.yaml))
-			if tc.env != "" {
-				t.Setenv("LLM_PROXY_ZCODE_AUTO_CLAIM", tc.env)
-			}
-			cfg, err := Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.ZCodeAutoClaim == nil || *cfg.ZCodeAutoClaim != tc.want {
-				t.Fatalf("auto claim = %v, want %v", cfg.ZCodeAutoClaim, tc.want)
-			}
-		})
-	}
+	testLoadOptOutFlag(t, "zcode_auto_claim", "LLM_PROXY_ZCODE_AUTO_CLAIM", func(c *Config) *bool { return c.ZCodeAutoClaim })
 }
 
 func TestLoadMiniMaxAutoCheckin(t *testing.T) {
+	testLoadOptOutFlag(t, "minimax_code_auto_checkin", "LLM_PROXY_MINIMAX_CODE_AUTO_CHECKIN", func(c *Config) *bool { return c.MiniMaxCodeAutoCheckin })
+}
+
+// testLoadOptOutFlag checks a default-on boolean that a config key or its
+// environment variable can disable, with the environment taking precedence.
+func testLoadOptOutFlag(t *testing.T, key, envVar string, get func(*Config) *bool) {
+	t.Helper()
+	optOut := key + ": false\n"
 	for _, tc := range []struct {
 		name, yaml, env string
 		want            bool
 	}{
 		{"default", "", "", true},
-		{"file opt out", "minimax_code_auto_checkin: false\n", "", false},
+		{"file opt out", optOut, "", false},
 		{"environment opt out", "", "false", false},
-		{"environment overrides file", "minimax_code_auto_checkin: false\n", "true", true},
+		{"environment overrides file", optOut, "true", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateEnv(t)
 			isolateHome(t)
 			t.Setenv("LLM_PROXY_CONFIG", writeFile(t, "config.yaml", "log_level: warn\n"+tc.yaml))
 			if tc.env != "" {
-				t.Setenv("LLM_PROXY_MINIMAX_CODE_AUTO_CHECKIN", tc.env)
+				t.Setenv(envVar, tc.env)
 			}
 			cfg, err := Load()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.MiniMaxCodeAutoCheckin == nil || *cfg.MiniMaxCodeAutoCheckin != tc.want {
-				t.Fatalf("auto check-in = %v, want %v", cfg.MiniMaxCodeAutoCheckin, tc.want)
+			if got := get(cfg); got == nil || *got != tc.want {
+				t.Fatalf("%s = %v, want %v", key, got, tc.want)
 			}
 		})
 	}

@@ -10,7 +10,7 @@ import (
 func (s *Server) handleShapes(w http.ResponseWriter, r *http.Request) {
 	requests, err := s.stats.recentRequests(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "shared request history unavailable"})
+		writeHistoryUnavailable(w)
 		return
 	}
 	shapes := make([]ShapeSummary, 0, len(requests))
@@ -29,7 +29,7 @@ func (s *Server) handleShapes(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleShape(w http.ResponseWriter, r *http.Request) {
 	req, ok, err := s.stats.request(r.Context(), r.PathValue("id"))
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "shared request history unavailable"})
+		writeHistoryUnavailable(w)
 		return
 	}
 	if !ok || req.Shapes == nil {

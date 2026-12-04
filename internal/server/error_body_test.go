@@ -62,36 +62,27 @@ func TestMessagesErrorBodyUnder200Translated(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsErrorBodyUnder200 checks the chat endpoint's dialect.
-func TestChatCompletionsErrorBodyUnder200(t *testing.T) {
-	upstream := newScripted(backend.KindOpenAIResponses,
-		step{resp: jsonResponse(http.StatusOK, `{"error":{"message":"overloaded","type":"server_error"}}`)},
-	)
-	s := newMsgServerWith(t, upstream)
+// TestOpenAIEndpointsErrorBodyUnder200 checks the Chat Completions and
+// Responses endpoints' dialects.
+func TestOpenAIEndpointsErrorBodyUnder200(t *testing.T) {
+	for _, tt := range []struct {
+		path, request, upstreamError, wantMessage string
+	}{
+		{"/v1/chat/completions", `{"model":"m1","messages":[{"role":"user","content":"hi"}]}`, `{"error":{"message":"overloaded","type":"server_error"}}`, "overloaded"},
+		{"/v1/responses", `{"model":"m1","input":"hi"}`, `{"error":{"message":"insufficient credits","type":"insufficient_quota"}}`, "insufficient credits"},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			upstream := newScripted(backend.KindOpenAIResponses, step{resp: jsonResponse(http.StatusOK, tt.upstreamError)})
+			s := newMsgServerWith(t, upstream)
 
-	rec := postMsg(t, s, "/v1/chat/completions", `{"model":"m1","messages":[{"role":"user","content":"hi"}]}`)
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want 502; body = %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "overloaded") {
-		t.Fatalf("client error should carry the upstream message: %s", rec.Body.String())
-	}
-}
-
-// TestResponsesEndpointErrorBodyUnder200 checks the Responses endpoint's
-// dialect.
-func TestResponsesEndpointErrorBodyUnder200(t *testing.T) {
-	upstream := newScripted(backend.KindOpenAIResponses,
-		step{resp: jsonResponse(http.StatusOK, `{"error":{"message":"insufficient credits","type":"insufficient_quota"}}`)},
-	)
-	s := newMsgServerWith(t, upstream)
-
-	rec := postMsg(t, s, "/v1/responses", `{"model":"m1","input":"hi"}`)
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want 502; body = %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "insufficient credits") {
-		t.Fatalf("client error should carry the upstream message: %s", rec.Body.String())
+			rec := postMsg(t, s, tt.path, tt.request)
+			if rec.Code != http.StatusBadGateway {
+				t.Fatalf("status = %d, want 502; body = %s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tt.wantMessage) {
+				t.Fatalf("client error should carry the upstream message: %s", rec.Body.String())
+			}
+		})
 	}
 }
 

@@ -104,31 +104,5 @@ func renameToolCallsInChatChunk(obj map[string]any, m map[string]string) {
 	if len(m) == 0 {
 		return
 	}
-	choices, _ := obj["choices"].([]any)
-	for _, c := range choices {
-		cm, _ := c.(map[string]any)
-		if cm == nil {
-			continue
-		}
-		delta, _ := cm["delta"].(map[string]any)
-		if delta == nil {
-			continue
-		}
-		tcs, _ := delta["tool_calls"].([]any)
-		for _, tc := range tcs {
-			tcm, _ := tc.(map[string]any)
-			if tcm == nil {
-				continue
-			}
-			fn, _ := tcm["function"].(map[string]any)
-			if fn == nil {
-				continue
-			}
-			if name, _ := fn["name"].(string); name != "" {
-				if orig, ok := m[name]; ok {
-					fn["name"] = orig
-				}
-			}
-		}
-	}
+	renameChoiceToolCalls(obj, "delta", m)
 }

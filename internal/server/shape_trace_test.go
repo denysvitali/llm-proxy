@@ -20,6 +20,20 @@ func httptestGet(t *testing.T, s *Server, path string) *httptest.ResponseRecorde
 	return rec
 }
 
+// responseHas reports whether rec has the given status and its body contains
+// every fragment.
+func responseHas(rec *httptest.ResponseRecorder, status int, fragments ...string) bool {
+	if rec.Code != status {
+		return false
+	}
+	for _, fragment := range fragments {
+		if !strings.Contains(rec.Body.String(), fragment) {
+			return false
+		}
+	}
+	return true
+}
+
 // shapesFor returns the only retained shape trace in the stats state.
 func shapesFor(t *testing.T, s *Server) *ShapeTrace {
 	t.Helper()

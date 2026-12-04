@@ -7,4 +7,6 @@ linters:
     - dupl
   settings:
     dupl:
-      threshold: 150
+      # Strict: flag clones of 50+ tokens, tests included. Extract helpers or
+      # table-drive instead of copying.
+      threshold: 50

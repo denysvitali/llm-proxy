@@ -8,39 +8,14 @@ import (
 
 // UnmarshalJSON accepts both ordinary chat content and Mistral's typed
 // thinking/text chunks. The same message shape is used by streamed deltas.
-func (m *openAIMessageOut) UnmarshalJSON(data []byte) error {
-	type alias openAIMessageOut
+func (m *chatMessage[ToolCall]) UnmarshalJSON(data []byte) error {
+	type alias chatMessage[ToolCall]
 	var fields struct {
 		*alias
 		Content          json.RawMessage `json:"content"`
 		ReasoningDetails json.RawMessage `json:"reasoning_details"`
 	}
-	*m = openAIMessageOut{}
-	fields.alias = (*alias)(m)
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	content, reasoning, present, err := decodeChatContent(fields.Content)
-	if err != nil {
-		return err
-	}
-	m.Content = content
-	m.ContentPresent = present
-	m.ReasoningContent += reasoning
-	if m.ReasoningContent == "" {
-		m.ReasoningContent = unsignedReasoningDetails(fields.ReasoningDetails)
-	}
-	return nil
-}
-
-func (m *chatMessageOut) UnmarshalJSON(data []byte) error {
-	type alias chatMessageOut
-	var fields struct {
-		*alias
-		Content          json.RawMessage `json:"content"`
-		ReasoningDetails json.RawMessage `json:"reasoning_details"`
-	}
-	*m = chatMessageOut{}
+	*m = chatMessage[ToolCall]{}
 	fields.alias = (*alias)(m)
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err

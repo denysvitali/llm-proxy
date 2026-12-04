@@ -24,7 +24,7 @@ func TestMiniMaxCodeLoginAndOverview(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"authLabel":"MiniMax Code account"`) || !strings.Contains(rec.Body.String(), `"authConfigured":false`) {
+	if !responseHas(rec, http.StatusOK, `"authLabel":"MiniMax Code account"`, `"authConfigured":false`) {
 		t.Errorf("overview = %d, %s", rec.Code, rec.Body.String())
 	}
 	if err := manager.Store.Save(&minimaxcodebackend.Credentials{AccessToken: "test-token"}); err != nil {

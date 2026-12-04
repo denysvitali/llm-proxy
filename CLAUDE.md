@@ -14,7 +14,7 @@ go test ./...                        # all tests
 go test -race ./internal/server -run 'TestHandleMessages' -v   # single test
 go vet ./...
 test -z "$(gofmt -l .)"              # CI enforces gofmt
-golangci-lint run                    # .golangci.yml: standard set + dupl; CI builds it from source (Go-version lag)
+golangci-lint run                    # .golangci.yml: standard set + strict dupl; CI builds it from source (Go-version lag)
 ```
 
 Dashboard SPA (`web/`, React 19 + Mantine + Vite):
@@ -52,7 +52,7 @@ Tests are table-driven with `httptest` fake upstreams — the translation matrix
 ## CI (`.github/workflows/`)
 
 - `test.yml`: gofmt + `go vet` + `go test -race`; dashboard build, lint, data-flow tests, and committed-asset consistency.
-- `lint.yml`: golangci-lint per `.golangci.yml` (standard linters + `dupl`; extract shared helpers rather than copy-paste, tests included), installed from source — release binaries lag the module's Go version.
+- `lint.yml`: golangci-lint per `.golangci.yml` (standard linters + strict `dupl`, threshold 50 tokens, tests included; extract shared helpers or table-drive rather than copy-paste), installed from source — release binaries lag the module's Go version.
 - `e2e.yml`: builds the proxy, points real Claude Code and Codex at it, runs against live Venice/OpenRouter/OpenCode when secrets exist; skips gracefully otherwise. The running server reloads the key store every two seconds.
 - `container.yml`: distroless image → `ghcr.io/denysvitali/llm-proxy`.
 

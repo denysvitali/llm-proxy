@@ -13,6 +13,26 @@ import (
 	"github.com/denysvitali/llm-proxy/internal/config"
 )
 
+// newZCodeRejectingServer serves a zcode backend whose gateway answers every
+// call with status and body, and counts those upstream calls.
+func newZCodeRejectingServer(t *testing.T, status int, body string) (*Server, *atomic.Int32) {
+	t.Helper()
+	upstreamCalls := new(atomic.Int32)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(upstream.Close)
+
+	client := zcodebackend.New(upstream.URL+"/api/v1/zcode-plan", "test-token")
+	cfg := &config.Config{
+		Backends: []config.BackendConfig{{Type: "zcode", APIKey: "test-token"}},
+	}
+	return New(cfg, msgQuietLogger(), nil, []backend.Backend{client}), upstreamCalls
+}
+
 // TestZCodeQuotaRejectionIsNotRetried pins the retry behaviour for the upstream
 // shape that matters most for the plan gateway: a spent plan quota arrives as
 // HTTP 502 carrying a business envelope. Classified as a transient gateway
@@ -22,20 +42,7 @@ import (
 func TestZCodeQuotaRejectionIsNotRetried(t *testing.T) {
 	const rejection = `{"code":1005,"msg":"exceed quota limit"}`
 
-	var upstreamCalls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		upstreamCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, rejection)
-	}))
-	defer upstream.Close()
-
-	client := zcodebackend.New(upstream.URL+"/api/v1/zcode-plan", "test-token")
-	cfg := &config.Config{
-		Backends: []config.BackendConfig{{Type: "zcode", APIKey: "test-token"}},
-	}
-	s := New(cfg, msgQuietLogger(), nil, []backend.Backend{client})
+	s, upstreamCalls := newZCodeRejectingServer(t, http.StatusBadGateway, rejection)
 
 	rec := postMsg(t, s, "/v1/messages",
 		`{"model":"zcode/glm-5.3-flash","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
@@ -58,20 +65,7 @@ func TestZCodeQuotaRejectionIsNotRetried(t *testing.T) {
 func TestZCodeUnusualActivityPauseIsNotRetried(t *testing.T) {
 	const rejection = `{"code":3012,"msg":"request has been blocked due to unusual activity."}`
 
-	var upstreamCalls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		upstreamCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		_, _ = io.WriteString(w, rejection)
-	}))
-	defer upstream.Close()
-
-	client := zcodebackend.New(upstream.URL+"/api/v1/zcode-plan", "test-token")
-	cfg := &config.Config{
-		Backends: []config.BackendConfig{{Type: "zcode", APIKey: "test-token"}},
-	}
-	s := New(cfg, msgQuietLogger(), nil, []backend.Backend{client})
+	s, upstreamCalls := newZCodeRejectingServer(t, http.StatusMethodNotAllowed, rejection)
 
 	const body = `{"model":"zcode/glm-5.3-flash","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
 

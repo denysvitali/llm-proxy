@@ -113,27 +113,11 @@ func TestOpenAIControlRoundTrip(t *testing.T) {
 }
 
 func TestTranslatedControlBoundaries(t *testing.T) {
-	for _, route := range []struct {
-		name, input string
-		convert     func([]byte, string) ([]byte, error)
-	}{
-		{"chat-responses", `"messages":[{"role":"user","content":"hi"}]`, ChatToResponses},
-		{"chat-messages", `"messages":[{"role":"user","content":"hi"}]`, ChatToAnthropic},
-		{"responses-chat", `"input":"hi"`, ResponsesToChat},
-		{"responses-messages", `"input":"hi"`, ResponsesToAnthropic},
-	} {
-		for _, fields := range []string{
-			`"previous_response_id":"resp_prior"`, `"conversation":"conv_prior"`, `"n":2`, `"parallel_tool_calls":"false"`,
-			`"tool_choice":"bogus"`, `"tool_choice":{}`, `"tool_choice":{"type":"function","name":"f","extra":true}`,
-			`"audio":{}`, `"logit_bias":{"10":5}`, `"functions":[]`,
-		} {
-			t.Run(route.name+"/"+fields, func(t *testing.T) {
-				if out, err := route.convert([]byte(`{`+route.input+`,`+fields+`}`), "model"); err == nil {
-					t.Fatalf("unsupported controls accepted: %s", out)
-				}
-			})
-		}
-	}
+	requireControlsRejected(t,
+		`"previous_response_id":"resp_prior"`, `"conversation":"conv_prior"`, `"n":2`, `"parallel_tool_calls":"false"`,
+		`"tool_choice":"bogus"`, `"tool_choice":{}`, `"tool_choice":{"type":"function","name":"f","extra":true}`,
+		`"audio":{}`, `"logit_bias":{"10":5}`, `"functions":[]`,
+	)
 	for _, tc := range []struct {
 		body    string
 		convert func([]byte, string) ([]byte, error)

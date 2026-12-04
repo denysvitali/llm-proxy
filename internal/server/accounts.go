@@ -117,8 +117,7 @@ func (a AccountProviders) TokenSources() map[string]backend.TokenSource {
 }
 
 func (s *Server) registerGrokRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /login", s.grokLoginPage)
-	mux.HandleFunc("POST /login", s.grokLogin)
+	registerDeviceLogin(mux, "/login", s.grokLogin())
 	mux.HandleFunc("GET /api/grok/usage", s.handleGrokUsage)
 }
 
@@ -128,8 +127,7 @@ func (s *Server) registerWorkBuddyRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) registerCodexRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /login/codex", s.codexLoginPage)
-	mux.HandleFunc("POST /login/codex", s.codexLogin)
+	registerDeviceLogin(mux, "/login/codex", s.codexLogin())
 }
 
 func (s *Server) registerZCodeRoutes(mux *http.ServeMux) {
@@ -144,8 +142,7 @@ func (s *Server) registerZCodeRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) registerMiniMaxCodeRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /login/minimax-code", s.minimaxCodeLoginPage)
-	mux.HandleFunc("POST /login/minimax-code", s.minimaxCodeLogin)
+	registerDeviceLogin(mux, "/login/minimax-code", s.minimaxCodeLogin())
 	mux.HandleFunc("GET /api/minimax-code/usage", s.handleMiniMaxCodeUsage)
 	mux.Handle("POST /api/minimax-code/checkin", http.NewCrossOriginProtection().Handler(http.HandlerFunc(s.handleMiniMaxCodeCheckin)))
 }

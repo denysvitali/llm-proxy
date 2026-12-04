@@ -30,21 +30,11 @@ func TestChatRequestFieldBoundaries(t *testing.T) {
 			{"duplicate tools", `"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f"}},{"type":"function","function":{"name":"f"}}]`, "duplicate tool"},
 		} {
 			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
-				out, err := route.convert([]byte(`{"model":"source",`+tc.fields+`}`), "target")
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("out=%s err=%v, want %q", out, err, tc.want)
-				}
+				requireConvertError(t, route.convert, `{"model":"source",`+tc.fields+`}`, tc.want)
 			})
 		}
 		t.Run(route.name+"/supported nested fields", func(t *testing.T) {
-			body := `{"messages":[{"role":"user","content":""},{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"n\":9007199254740993}"}}]},{"role":"tool","tool_call_id":"c","content":""}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"n":{"const":9007199254740993}}}}}]}`
-			out, err := route.convert([]byte(body), "target")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(out), "9007199254740993") {
-				t.Fatalf("numeric lexeme lost: %s", out)
-			}
+			requireNumericLexeme(t, route.convert, `{"messages":[{"role":"user","content":""},{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"n\":9007199254740993}"}}]},{"role":"tool","tool_call_id":"c","content":""}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"n":{"const":9007199254740993}}}}}]}`)
 		})
 	}
 }
@@ -68,37 +58,68 @@ func TestResponsesRequestFieldBoundaries(t *testing.T) {
 			{"only reasoning", `{"type":"reasoning","summary":[],"encrypted_content":"opaque"}`, "no input items"},
 		} {
 			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
-				out, err := route.convert([]byte(`{"input":[`+tc.item+`]}`), "target")
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("out=%s err=%v, want %q", out, err, tc.want)
-				}
+				requireConvertError(t, route.convert, `{"input":[`+tc.item+`]}`, tc.want)
 			})
 		}
 		t.Run(route.name+"/supported variants", func(t *testing.T) {
-			body := `{"input":[{"role":"user","content":""},{"type":"function_call","call_id":"c","name":"f","arguments":"{\"n\":9007199254740993}"},{"type":"function_call_output","call_id":"c","output":""}]}`
-			out, err := route.convert([]byte(body), "target")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(out), "9007199254740993") {
-				t.Fatalf("numeric lexeme lost: %s", out)
-			}
+			requireNumericLexeme(t, route.convert, `{"input":[{"role":"user","content":""},{"type":"function_call","call_id":"c","name":"f","arguments":"{\"n\":9007199254740993}"},{"type":"function_call_output","call_id":"c","output":""}]}`)
 		})
 	}
 }
 
-func TestUnknownOpenAIRequestControls(t *testing.T) {
-	for _, route := range []struct {
-		name, input string
-		convert     func([]byte, string) ([]byte, error)
-	}{{"chat-responses", `"messages":[{"role":"user","content":"hi"}]`, ChatToResponses}, {"chat-messages", `"messages":[{"role":"user","content":"hi"}]`, ChatToAnthropic}, {"responses-chat", `"input":"hi"`, ResponsesToChat}, {"responses-messages", `"input":"hi"`, ResponsesToAnthropic}} {
-		for _, field := range []string{`"provider_extension":false`, `"provider_extension":0`, `"provider_extension":{}`, `"stream_options":{"include_usage":true}`} {
-			t.Run(route.name+"/"+field, func(t *testing.T) {
-				if out, err := route.convert([]byte(`{`+route.input+`,`+field+`}`), "target"); err == nil {
-					t.Fatalf("unknown control dropped: %s", out)
+// requireConvertError asserts that convert rejects body with an error
+// mentioning want.
+func requireConvertError(t *testing.T, convert func([]byte, string) ([]byte, error), body, want string) {
+	t.Helper()
+	out, err := convert([]byte(body), "target")
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("out=%s err=%v, want %q", out, err, want)
+	}
+}
+
+// requireNumericLexeme asserts that convert accepts body and keeps the
+// beyond-float64 integer 9007199254740993 verbatim.
+func requireNumericLexeme(t *testing.T, convert func([]byte, string) ([]byte, error), body string) {
+	t.Helper()
+	out, err := convert([]byte(body), "target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "9007199254740993") {
+		t.Fatalf("numeric lexeme lost: %s", out)
+	}
+}
+
+// openAIRequestRoutes are the translated routes for OpenAI-shaped requests,
+// each with a minimal valid input to extend with the fields under test.
+var openAIRequestRoutes = []struct {
+	name, input string
+	convert     func([]byte, string) ([]byte, error)
+}{
+	{"chat-responses", `"messages":[{"role":"user","content":"hi"}]`, ChatToResponses},
+	{"chat-messages", `"messages":[{"role":"user","content":"hi"}]`, ChatToAnthropic},
+	{"responses-chat", `"input":"hi"`, ResponsesToChat},
+	{"responses-messages", `"input":"hi"`, ResponsesToAnthropic},
+}
+
+// requireControlsRejected asserts that every OpenAI request route rejects its
+// minimal input extended with each of controls.
+func requireControlsRejected(t *testing.T, controls ...string) {
+	t.Helper()
+	for _, route := range openAIRequestRoutes {
+		for _, control := range controls {
+			t.Run(route.name+"/"+control, func(t *testing.T) {
+				if out, err := route.convert([]byte(`{`+route.input+`,`+control+`}`), "target"); err == nil {
+					t.Fatalf("unsupported control accepted: %s", out)
 				}
 			})
 		}
+	}
+}
+
+func TestUnknownOpenAIRequestControls(t *testing.T) {
+	requireControlsRejected(t, `"provider_extension":false`, `"provider_extension":0`, `"provider_extension":{}`, `"stream_options":{"include_usage":true}`)
+	for _, route := range openAIRequestRoutes {
 		t.Run(route.name+"/null is absent", func(t *testing.T) {
 			if _, err := route.convert([]byte(`{`+route.input+`,"provider_extension":null}`), "target"); err != nil {
 				t.Fatal(err)

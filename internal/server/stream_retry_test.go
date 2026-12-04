@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -343,29 +344,41 @@ func TestMessagesRetriesConnectPhase(t *testing.T) {
 	})
 }
 
-// TestResponsesRelaysUnprocessableEntityImmediately covers the no-4xx-retry
-// contract: a 422 is the upstream's answer for this exact request, so it
-// reaches the client on the first attempt instead of burning the retry
-// budget stalling behind a failure that will not heal.
-func TestResponsesRelaysUnprocessableEntityImmediately(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		upstream := newScripted(backend.KindOpenAIResponses,
-			step{resp: unavailableResponse(http.StatusUnprocessableEntity, `{"error":{"message":"unprocessable"}}`)},
-			step{resp: sseResponse("text/event-stream", fullResponsesSSE)},
-		)
-		s := newMsgServerWith(t, upstream)
+// TestResponsesRelaysClientErrorsImmediately covers the no-4xx-retry
+// contract: a 4xx is the upstream's answer for this exact request, so it
+// reaches the client on the first attempt instead of burning the retry budget
+// stalling behind a failure that will not heal. A 422 rejects the request
+// itself; a 429 body carries the upstream's own account guidance, which no
+// amount of backoff will change within one request.
+func TestResponsesRelaysClientErrorsImmediately(t *testing.T) {
+	for _, tt := range []struct {
+		status  int
+		message string
+	}{
+		{http.StatusUnprocessableEntity, "unprocessable"},
+		{http.StatusTooManyRequests, "rate limited"},
+	} {
+		t.Run(strconv.Itoa(tt.status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				upstream := newScripted(backend.KindOpenAIResponses,
+					step{resp: unavailableResponse(tt.status, `{"error":{"message":"`+tt.message+`"}}`)},
+					step{resp: sseResponse("text/event-stream", fullResponsesSSE)},
+				)
+				s := newMsgServerWith(t, upstream)
 
-		rec := postMsg(t, s, "/v1/responses", `{"model":"m1","stream":true,"input":"hi"}`)
-		if rec.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-		}
-		if upstream.callCount() != 1 {
-			t.Fatalf("upstream attempts = %d, want 1", upstream.callCount())
-		}
-		if !strings.Contains(rec.Body.String(), "unprocessable") {
-			t.Fatalf("upstream 422 body should be relayed verbatim:\n%s", rec.Body.String())
-		}
-	})
+				rec := postMsg(t, s, "/v1/responses", `{"model":"m1","stream":true,"input":"hi"}`)
+				if rec.Code != tt.status {
+					t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+				}
+				if upstream.callCount() != 1 {
+					t.Fatalf("upstream attempts = %d, want 1", upstream.callCount())
+				}
+				if !strings.Contains(rec.Body.String(), tt.message) {
+					t.Fatalf("upstream %d body should be relayed verbatim:\n%s", tt.status, rec.Body.String())
+				}
+			})
+		})
+	}
 }
 
 // unavailableResponse builds a JSON error response with the given status.
@@ -375,30 +388,6 @@ func unavailableResponse(status int, body string) *backend.Response {
 		Header: http.Header{},
 		Body:   io.NopCloser(strings.NewReader(body)),
 	}
-}
-
-// TestResponsesRelaysTooManyRequestsImmediately ensures rate-limit failures
-// are answered, not retried: a 429 body carries the upstream's own account
-// guidance, which no amount of backoff will change within one request.
-func TestResponsesRelaysTooManyRequestsImmediately(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		upstream := newScripted(backend.KindOpenAIResponses,
-			step{resp: unavailableResponse(http.StatusTooManyRequests, `{"error":{"message":"rate limited"}}`)},
-			step{resp: sseResponse("text/event-stream", fullResponsesSSE)},
-		)
-		s := newMsgServerWith(t, upstream)
-
-		rec := postMsg(t, s, "/v1/responses", `{"model":"m1","stream":true,"input":"hi"}`)
-		if rec.Code != http.StatusTooManyRequests {
-			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-		}
-		if upstream.callCount() != 1 {
-			t.Fatalf("upstream attempts = %d, want 1", upstream.callCount())
-		}
-		if !strings.Contains(rec.Body.String(), "rate limited") {
-			t.Fatalf("upstream 429 body should be relayed verbatim:\n%s", rec.Body.String())
-		}
-	})
 }
 
 // TestMessagesRetriesTransient500: providers answer 500 for temporary
@@ -503,33 +492,6 @@ func TestMessagesConnectPhaseExhausted(t *testing.T) {
 	})
 }
 
-// TestResponsesEndpointSurfacesBreakAfterContent checks the Responses
-// client dialect: a native Responses stream that dies mid-answer is closed
-// with a response.failed event.
-func TestResponsesEndpointSurfacesBreakAfterContent(t *testing.T) {
-	upstream := newScripted(backend.KindOpenAIResponses,
-		step{resp: sseResponse("text/event-stream", brokenResponsesSSE)},
-	)
-	s := newMsgServerWith(t, upstream)
-
-	surfaced := outcomeDelta(s, retryPhaseBody, retrySurfaced)
-
-	rec := postMsg(t, s, "/v1/responses", `{"model":"m1","stream":true,"input":"hi"}`)
-	body := rec.Body.String()
-	if !strings.Contains(body, `"delta":"partial"`) {
-		t.Fatalf("forwarded content missing:\n%s", body)
-	}
-	if !strings.Contains(body, "event: response.failed") {
-		t.Fatalf("response.failed event missing:\n%s", body)
-	}
-	if strings.Contains(body, "response.completed") {
-		t.Fatalf("broken stream must not be completed:\n%s", body)
-	}
-	if surfaced() < 1 {
-		t.Fatalf("expected a %q/%q metric increment", retryPhaseBody, retrySurfaced)
-	}
-}
-
 // TestResponsesAcceptsLargeTerminalEvent covers Grok's native Responses
 // stream, whose response.completed data includes the full response and may be
 // far larger than the rolling completion window. Grok closes after that event
@@ -589,54 +551,52 @@ func TestResponsesRetriesTranslatedNetworkError(t *testing.T) {
 	})
 }
 
-// TestResponsesSurfacesTranslatedNetworkErrorAfterContent ensures a provider
-// failure after output has started is surfaced as response.failed, without a
-// fake completion or a replay that would duplicate the partial output.
-func TestResponsesSurfacesTranslatedNetworkErrorAfterContent(t *testing.T) {
-	upstream := newScripted(backend.KindOpenAIChat,
-		step{resp: sseResponse("text/event-stream", partialNetworkErrorChatSSE)},
-	)
-	s := newMsgServerWith(t, upstream)
-
-	surfaced := outcomeDelta(s, retryPhaseBody, retrySurfaced)
-
-	rec := postMsg(t, s, "/v1/responses", `{"model":"m1","stream":true,"input":"hi"}`)
-	body := rec.Body.String()
-	if !strings.Contains(body, `"delta":"partial"`) {
-		t.Fatalf("forwarded content missing: %s", body)
-	}
-	if !strings.Contains(body, "response.failed") || strings.Contains(body, "response.completed") {
-		t.Fatalf("translated failure was not surfaced correctly: %s", body)
-	}
-	if surfaced() < 1 {
-		t.Fatalf("expected a %q/%q metric increment", retryPhaseBody, retrySurfaced)
-	}
-}
-
-// TestChatCompletionsSurfacesBreakAfterContent checks the chat-client
-// dialect: a native chat stream that dies mid-answer is closed with an
-// error chunk instead of [DONE].
-func TestChatCompletionsSurfacesBreakAfterContent(t *testing.T) {
-	upstream := newScripted(backend.KindOpenAIChat,
-		step{resp: sseResponse("text/event-stream", brokenChatSSE)},
-	)
-	s := newMsgServerWith(t, upstream)
-
-	surfaced := outcomeDelta(s, retryPhaseBody, retrySurfaced)
-
-	rec := postMsg(t, s, "/v1/chat/completions", `{"model":"m1","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
-	body := rec.Body.String()
-	if !strings.Contains(body, `"content":"partial"`) {
-		t.Fatalf("forwarded content missing:\n%s", body)
-	}
-	if !strings.Contains(body, `"error"`) {
-		t.Fatalf("error chunk missing:\n%s", body)
-	}
-	if strings.HasSuffix(body, "data: [DONE]\n\n") {
-		t.Fatalf("broken stream must not end with [DONE]:\n%s", body)
-	}
-	if surfaced() < 1 {
-		t.Fatalf("expected a %q/%q metric increment", retryPhaseBody, retrySurfaced)
+// TestStreamSurfacesBreakAfterContent checks each client dialect once output
+// has started: a stream that dies mid-answer keeps the forwarded content and
+// is closed with the dialect's failure marker, without a fake completion or a
+// replay that would duplicate the partial output. Responses clients get
+// response.failed for both a native break and a translated chat
+// finish_reason=network_error; chat clients get an error chunk instead of
+// [DONE].
+func TestStreamSurfacesBreakAfterContent(t *testing.T) {
+	for _, tt := range []struct {
+		name, sse, path, request   string
+		kind                       backend.Kind
+		content, failed, completed string
+	}{
+		{
+			name: "responses native", kind: backend.KindOpenAIResponses, sse: brokenResponsesSSE,
+			path: "/v1/responses", request: `{"model":"m1","stream":true,"input":"hi"}`,
+			content: `"delta":"partial"`, failed: "event: response.failed", completed: "response.completed",
+		},
+		{
+			name: "responses translated network error", kind: backend.KindOpenAIChat, sse: partialNetworkErrorChatSSE,
+			path: "/v1/responses", request: `{"model":"m1","stream":true,"input":"hi"}`,
+			content: `"delta":"partial"`, failed: "response.failed", completed: "response.completed",
+		},
+		{
+			name: "chat native", kind: backend.KindOpenAIChat, sse: brokenChatSSE,
+			path: "/v1/chat/completions", request: `{"model":"m1","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+			content: `"content":"partial"`, failed: `"error"`, completed: "data: [DONE]",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newMsgServerWith(t, newScripted(tt.kind, step{resp: sseResponse("text/event-stream", tt.sse)}))
+			surfaced := outcomeDelta(s, retryPhaseBody, retrySurfaced)
+			body := postMsg(t, s, tt.path, tt.request).Body.String()
+			if !strings.Contains(body, tt.content) {
+				t.Fatalf("forwarded content missing:\n%s", body)
+			}
+			if !strings.Contains(body, tt.failed) {
+				t.Fatalf("failure marker %s missing:\n%s", tt.failed, body)
+			}
+			if strings.Contains(body, tt.completed) {
+				t.Fatalf("broken stream must not be completed:\n%s", body)
+			}
+			if surfaced() < 1 {
+				t.Fatalf("expected a %q/%q metric increment", retryPhaseBody, retrySurfaced)
+			}
+		})
 	}
 }
 

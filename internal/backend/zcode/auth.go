@@ -389,20 +389,7 @@ func (m *Manager) SetCaptchaVerifyParamContext(ctx context.Context, param string
 // not used — and not consumed — when a solver exists. Without a solver, the
 // cached browser proof from /login/zcode remains the only source.
 func (m *Manager) CaptchaVerifyParam(ctx context.Context) (string, error) {
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	default:
-	}
-	if m.captchaProofSource() == captchaFromSolver {
-		// A solver failure surfaces as an error rather than falling back to a
-		// browser proof: the fallback is precisely what armed the blocks.
-		return m.freshCaptchaVerifyParam(ctx)
-	}
-	if param, err := m.cachedCaptchaVerifyParam(ctx); err == nil {
-		return param, nil
-	}
-	return "", captchaVerificationRequiredError()
+	return m.captchaVerifyParam(ctx, m.cachedCaptchaVerifyParam)
 }
 
 // TakeCaptchaVerifyParam returns a proof for an optional plan claim and
@@ -410,6 +397,12 @@ func (m *Manager) CaptchaVerifyParam(ctx context.Context) (string, error) {
 // are one-use credentials. Solver proofs are already minted one per call, so
 // they do not need to be stored.
 func (m *Manager) TakeCaptchaVerifyParam(ctx context.Context) (string, error) {
+	return m.captchaVerifyParam(ctx, m.takeCachedCaptchaVerifyParam)
+}
+
+// captchaVerifyParam mints a solver proof when a solver is configured and
+// otherwise reads a browser proof via cached (which may peek or consume).
+func (m *Manager) captchaVerifyParam(ctx context.Context, cached func(context.Context) (string, error)) (string, error) {
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()
@@ -420,7 +413,7 @@ func (m *Manager) TakeCaptchaVerifyParam(ctx context.Context) (string, error) {
 		// browser proof: the fallback is precisely what armed the blocks.
 		return m.freshCaptchaVerifyParam(ctx)
 	}
-	if param, err := m.takeCachedCaptchaVerifyParam(ctx); err == nil {
+	if param, err := cached(ctx); err == nil {
 		return param, nil
 	}
 	return "", captchaVerificationRequiredError()

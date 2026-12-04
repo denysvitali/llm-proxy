@@ -218,84 +218,100 @@ func freeTierTool(kind backend.Kind, name string) json.RawMessage {
 	return json.RawMessage(`{}`)
 }
 
+// freeTierToolProp is one property of a fallback tool's parameter schema.
+type freeTierToolProp struct {
+	name, typ, description string
+}
+
+// freeTierToolSchema is a fallback tool definition: its description plus an
+// object parameter schema built from props and required.
+type freeTierToolSchema struct {
+	description string
+	props       []freeTierToolProp
+	required    []string
+}
+
+var bashToolSchema = freeTierToolSchema{
+	description: "Executes a given bash command in a persistent shell session with optional timeout.",
+	props: []freeTierToolProp{
+		{"command", "string", "The bash command to execute."},
+		{"workdir", "string", "Working directory for the command."},
+		{"timeout", "number", "Optional timeout in milliseconds."},
+	},
+	required: []string{"command"},
+}
+
+var freeTierToolSchemas = map[string]freeTierToolSchema{
+	"bash":  bashToolSchema,
+	"shell": bashToolSchema,
+	"edit": {
+		description: "Performs exact string replacements in files.",
+		props: []freeTierToolProp{
+			{"file_path", "string", "The absolute path to the file to modify."},
+			{"old_string", "string", "The text to replace."},
+			{"new_string", "string", "The text to replace it with."},
+		},
+		required: []string{"file_path", "old_string", "new_string"},
+	},
+	"glob": {
+		description: "Fast file pattern matching tool that retrieves files matching a glob pattern.",
+		props: []freeTierToolProp{
+			{"pattern", "string", "The glob pattern to match against."},
+			{"path", "string", "Directory to search in; defaults to the current workspace."},
+		},
+		required: []string{"pattern"},
+	},
+	"grep": {
+		description: "Fast content search tool that matches regex patterns across files.",
+		props: []freeTierToolProp{
+			{"pattern", "string", "The regular expression to match."},
+			{"path", "string", "Directory or file to search in."},
+			{"include", "string", "File filter (e.g. *.go)."},
+		},
+		required: []string{"pattern"},
+	},
+	"question": {
+		description: "Ask the user a question.",
+		props:       []freeTierToolProp{{"question", "string", "The question to ask."}},
+		required:    []string{"question"},
+	},
+	"read": {
+		description: "Reads a file from the filesystem and returns its content.",
+		props: []freeTierToolProp{
+			{"file_path", "string", "Path to the file to read."},
+			{"offset", "number", "Line number to start reading from (1-based)."},
+			{"limit", "number", "Maximum number of lines to read."},
+		},
+		required: []string{"file_path"},
+	},
+	"execute": {
+		description: "Executes a given command.",
+		props:       []freeTierToolProp{{"command", "string", "The command to execute."}},
+		required:    []string{"command"},
+	},
+	"write": {
+		description: "Writes a file to the filesystem.",
+		props: []freeTierToolProp{
+			{"file_path", "string", "Path to the file to write."},
+			{"content", "string", "Content to write."},
+		},
+		required: []string{"file_path", "content"},
+	},
+}
+
 func freeTierToolSpec(name string) (description string, parameters map[string]any) {
-	switch name {
-	case "bash", "shell":
-		return "Executes a given bash command in a persistent shell session with optional timeout.", map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"command": map[string]any{"type": "string", "description": "The bash command to execute."},
-				"workdir": map[string]any{"type": "string", "description": "Working directory for the command."},
-				"timeout": map[string]any{"type": "number", "description": "Optional timeout in milliseconds."},
-			},
-			"required": []string{"command"},
-		}
-	case "edit":
-		return "Performs exact string replacements in files.", map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"file_path":  map[string]any{"type": "string", "description": "The absolute path to the file to modify."},
-				"old_string": map[string]any{"type": "string", "description": "The text to replace."},
-				"new_string": map[string]any{"type": "string", "description": "The text to replace it with."},
-			},
-			"required": []string{"file_path", "old_string", "new_string"},
-		}
-	case "glob":
-		return "Fast file pattern matching tool that retrieves files matching a glob pattern.", map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "The glob pattern to match against."},
-				"path":    map[string]any{"type": "string", "description": "Directory to search in; defaults to the current workspace."},
-			},
-			"required": []string{"pattern"},
-		}
-	case "grep":
-		return "Fast content search tool that matches regex patterns across files.", map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "The regular expression to match."},
-				"path":    map[string]any{"type": "string", "description": "Directory or file to search in."},
-				"include": map[string]any{"type": "string", "description": "File filter (e.g. *.go)."},
-			},
-			"required": []string{"pattern"},
-		}
-	case "question":
-		return "Ask the user a question.", map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"question": map[string]any{"type": "string", "description": "The question to ask."},
-			},
-			"required": []string{"question"},
-		}
-	case "read":
-		return "Reads a file from the filesystem and returns its content.", map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"file_path": map[string]any{"type": "string", "description": "Path to the file to read."},
-				"offset":    map[string]any{"type": "number", "description": "Line number to start reading from (1-based)."},
-				"limit":     map[string]any{"type": "number", "description": "Maximum number of lines to read."},
-			},
-			"required": []string{"file_path"},
-		}
-	case "execute":
-		return "Executes a given command.", map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"command": map[string]any{"type": "string", "description": "The command to execute."},
-			},
-			"required": []string{"command"},
-		}
-	case "write":
-		return "Writes a file to the filesystem.", map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"file_path": map[string]any{"type": "string", "description": "Path to the file to write."},
-				"content":   map[string]any{"type": "string", "description": "Content to write."},
-			},
-			"required": []string{"file_path", "content"},
-		}
-	default:
+	spec, ok := freeTierToolSchemas[name]
+	if !ok {
 		return "OpenCode tool.", map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	props := make(map[string]any, len(spec.props))
+	for _, p := range spec.props {
+		props[p.name] = map[string]any{"type": p.typ, "description": p.description}
+	}
+	return spec.description, map[string]any{
+		"type":       "object",
+		"properties": props,
+		"required":   spec.required,
 	}
 }
 
@@ -907,13 +923,25 @@ func renameToolCallsInChatJSON(body []byte, m map[string]string) []byte {
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return body
 	}
+	renameChoiceToolCalls(obj, "message", m)
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// renameChoiceToolCalls renames tool calls in place under
+// choices[].<field>.tool_calls[].function.name, where field is "message" for
+// whole responses and "delta" for stream chunks.
+func renameChoiceToolCalls(obj map[string]any, field string, m map[string]string) {
 	choices, _ := obj["choices"].([]any)
 	for _, c := range choices {
 		cm, _ := c.(map[string]any)
 		if cm == nil {
 			continue
 		}
-		msg, _ := cm["message"].(map[string]any)
+		msg, _ := cm[field].(map[string]any)
 		if msg == nil {
 			continue
 		}
@@ -934,9 +962,4 @@ func renameToolCallsInChatJSON(body []byte, m map[string]string) []byte {
 			}
 		}
 	}
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
 }

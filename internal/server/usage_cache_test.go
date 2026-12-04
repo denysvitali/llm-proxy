@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,23 @@ import (
 	grokbackend "github.com/denysvitali/llm-proxy/internal/backend/grok"
 	zcodebackend "github.com/denysvitali/llm-proxy/internal/backend/zcode"
 )
+
+// readUsageTwice GETs a usage endpoint twice, so a cache test can count
+// upstream fetches within the TTL, and decodes the last uncached response.
+func readUsageTwice[T any](t *testing.T, s *Server, path string) T {
+	t.Helper()
+	var usage T
+	for range 2 {
+		rec := httptestGet(t, s, path)
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &usage); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return usage
+}
 
 func TestGrokUsageCacheConcurrencyAndCopies(t *testing.T) {
 	var calls atomic.Int32

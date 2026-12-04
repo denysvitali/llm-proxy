@@ -239,31 +239,36 @@ func TestFlattenNamespaceToolsLeavesOrdinaryRequestUnchanged(t *testing.T) {
 	}
 }
 
-func TestNormalizeRequestRemovesNullReasoningContentWithoutTools(t *testing.T) {
-	input := []byte(`{"model":"grok-4.6","input":[{"type":"reasoning","encrypted_content":"opaque+/=","content":null},{"type":"message","role":"user","content":"continue"}]}`)
-	got, _, _, err := normalizeRequest(input)
-	if err != nil {
-		t.Fatalf("normalizeRequest: %v", err)
-	}
-	if strings.Contains(string(got), `"content":null`) {
-		t.Fatalf("null reasoning content remains: %s", got)
-	}
-	if !strings.Contains(string(got), `"encrypted_content":"opaque+/="`) {
-		t.Fatalf("encrypted reasoning was lost: %s", got)
-	}
-}
-
-func TestFlattenNamespaceToolsRemovesUnsupportedWebSearchFlag(t *testing.T) {
-	input := []byte(`{"model":"grok-4.6","tools":[{"type":"web_search","external_web_access":true}]}`)
-	got, _, _, err := normalizeRequest(input)
-	if err != nil {
-		t.Fatalf("normalizeRequest: %v", err)
-	}
-	if strings.Contains(string(got), "external_web_access") {
-		t.Fatalf("unsupported flag remains in request: %s", got)
-	}
-	if !strings.Contains(string(got), `"type":"web_search"`) {
-		t.Fatalf("web_search tool was lost: %s", got)
+func TestNormalizeRequestStripsUnsupportedFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, input     string
+		removed, intact string
+	}{
+		{
+			name:    "null reasoning content without tools",
+			input:   `{"model":"grok-4.6","input":[{"type":"reasoning","encrypted_content":"opaque+/=","content":null},{"type":"message","role":"user","content":"continue"}]}`,
+			removed: `"content":null`,
+			intact:  `"encrypted_content":"opaque+/="`,
+		},
+		{
+			name:    "web search external access flag",
+			input:   `{"model":"grok-4.6","tools":[{"type":"web_search","external_web_access":true}]}`,
+			removed: "external_web_access",
+			intact:  `"type":"web_search"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, _, err := normalizeRequest([]byte(tc.input))
+			if err != nil {
+				t.Fatalf("normalizeRequest: %v", err)
+			}
+			if strings.Contains(string(got), tc.removed) {
+				t.Fatalf("%s remains in request: %s", tc.removed, got)
+			}
+			if !strings.Contains(string(got), tc.intact) {
+				t.Fatalf("%s was lost: %s", tc.intact, got)
+			}
+		})
 	}
 }
 

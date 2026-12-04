@@ -8,7 +8,10 @@ import (
 	minimaxcodebackend "github.com/denysvitali/llm-proxy/internal/backend/minimaxcode"
 )
 
-const minimaxUsageTTL = time.Minute
+const (
+	minimaxUsageTTL        = time.Minute
+	minimaxCodeBackendName = "minimax-code"
+)
 
 // minimaxUsageCache keeps the two independent MiniMax account reads (credits
 // and Token Plan, check-in panel) for minimaxUsageTTL. Only successes are

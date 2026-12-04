@@ -16,52 +16,26 @@ import (
 // rewriteModel
 // ---------------------------------------------------------------------------
 
-func TestRewriteModelPreservesKeyOrder(t *testing.T) {
-	input := []byte(`{"model":"sonnet","temperature":0.7,"max_tokens":100,"top_p":1}`)
-	got, err := rewriteModel(input, "opus")
-	if err != nil {
-		t.Fatalf("rewriteModel() error = %v", err)
-	}
-	want := []byte(`{"model":"opus","temperature":0.7,"max_tokens":100,"top_p":1}`)
-	if !bytes.Equal(got, want) {
-		t.Errorf("key order not preserved:\n got  %s\n want %s", got, want)
-	}
-}
-
-func TestRewriteModelPreservesWhitespace(t *testing.T) {
-	input := []byte("{\n  \"model\": \"sonnet\",\n  \"temperature\": 0.7\n}")
-	got, err := rewriteModel(input, "opus")
-	if err != nil {
-		t.Fatalf("rewriteModel() error = %v", err)
-	}
-	want := []byte("{\n  \"model\": \"opus\",\n  \"temperature\": 0.7\n}")
-	if !bytes.Equal(got, want) {
-		t.Errorf("whitespace not preserved:\n got  %q\n want %q", got, want)
-	}
-}
-
-func TestRewriteModelIgnoresModelInsideStringValue(t *testing.T) {
-	input := []byte(`{"model":"sonnet","prompt":"the model is x"}`)
-	got, err := rewriteModel(input, "opus")
-	if err != nil {
-		t.Fatalf("rewriteModel() error = %v", err)
-	}
-	want := []byte(`{"model":"opus","prompt":"the model is x"}`)
-	if !bytes.Equal(got, want) {
-		t.Errorf("string value mutated:\n got  %s\n want %s", got, want)
-	}
-}
-
-func TestRewriteModelOldValueWithEscapes(t *testing.T) {
-	// The scanner must parse escapes in the old value to find its true end.
-	input := []byte(`{"model":"a\"bAc","x":1}`)
-	got, err := rewriteModel(input, "new")
-	if err != nil {
-		t.Fatalf("rewriteModel() error = %v", err)
-	}
-	want := []byte(`{"model":"new","x":1}`)
-	if !bytes.Equal(got, want) {
-		t.Errorf("got  %s\n want %s", got, want)
+func TestRewriteModelPreservesBytes(t *testing.T) {
+	for _, tt := range []struct {
+		name, input, model, want string
+	}{
+		{"key order", `{"model":"sonnet","temperature":0.7,"max_tokens":100,"top_p":1}`, "opus", `{"model":"opus","temperature":0.7,"max_tokens":100,"top_p":1}`},
+		{"whitespace", "{\n  \"model\": \"sonnet\",\n  \"temperature\": 0.7\n}", "opus", "{\n  \"model\": \"opus\",\n  \"temperature\": 0.7\n}"},
+		{"model inside string value", `{"model":"sonnet","prompt":"the model is x"}`, "opus", `{"model":"opus","prompt":"the model is x"}`},
+		// The scanner must parse escapes in the old value to find its true end.
+		{"old value with escapes", `{"model":"a\"bAc","x":1}`, "new", `{"model":"new","x":1}`},
+		{"nested object", `{"model":"sonnet","nested":{"a":{"model":"inner","b":2},"c":[1,2,3]},"after":"value"}`, "opus", `{"model":"opus","nested":{"a":{"model":"inner","b":2},"c":[1,2,3]},"after":"value"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := rewriteModel([]byte(tt.input), tt.model)
+			if err != nil {
+				t.Fatalf("rewriteModel() error = %v", err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("got  %q\n want %q", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -82,18 +56,6 @@ func TestRewriteModelUnicodeNewValue(t *testing.T) {
 	}
 	if !bytes.Contains(got, []byte(`"x":1`)) {
 		t.Errorf("rest of body mangled: %q", got)
-	}
-}
-
-func TestRewriteModelPreservesNestedObject(t *testing.T) {
-	input := []byte(`{"model":"sonnet","nested":{"a":{"model":"inner","b":2},"c":[1,2,3]},"after":"value"}`)
-	got, err := rewriteModel(input, "opus")
-	if err != nil {
-		t.Fatalf("rewriteModel() error = %v", err)
-	}
-	want := []byte(`{"model":"opus","nested":{"a":{"model":"inner","b":2},"c":[1,2,3]},"after":"value"}`)
-	if !bytes.Equal(got, want) {
-		t.Errorf("nested object not preserved byte-for-byte:\n got  %s\n want %s", got, want)
 	}
 }
 

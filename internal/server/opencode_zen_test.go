@@ -84,13 +84,7 @@ func TestOpenCodeZenClientAPIs(t *testing.T) {
 						if calls.Load() != 1 || rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Hello") {
 							t.Fatalf("calls=%d status=%d body=%s", calls.Load(), rec.Code, rec.Body)
 						}
-						if streaming {
-							if rec.Header().Get("Content-Type") != "text/event-stream" || !strings.Contains(rec.Body.String(), client.end) {
-								t.Fatalf("incomplete client stream: %s", rec.Body)
-							}
-						} else if !json.Valid(rec.Body.Bytes()) {
-							t.Fatalf("invalid client JSON: %s", rec.Body)
-						}
+						requireClientEncoding(t, rec, streaming, client.end)
 						if client.path == "/v1"+model.path {
 							want := model.response
 							if streaming {

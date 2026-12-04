@@ -170,28 +170,14 @@ func runServe(cfg *config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if minimaxAutoCheckinEnabled(cfg) {
-		checkinCtx, cancelCheckin := context.WithCancel(ctx)
-		checkinDone := make(chan struct{})
-		go func() {
-			defer close(checkinDone)
-			accounts.MiniMaxCode.RunAutoCheckin(checkinCtx, log)
-		}()
-		defer func() {
-			cancelCheckin()
-			<-checkinDone
-		}()
+		defer runBackground(ctx, func(ctx context.Context) {
+			accounts.MiniMaxCode.RunAutoCheckin(ctx, log)
+		})()
 	}
 	if zcodeAutoClaimEnabled(cfg) {
-		claimCtx, cancelClaim := context.WithCancel(ctx)
-		claimDone := make(chan struct{})
-		go func() {
-			defer close(claimDone)
-			accounts.ZCode.RunAutoClaim(claimCtx, log)
-		}()
-		defer func() {
-			cancelClaim()
-			<-claimDone
-		}()
+		defer runBackground(ctx, func(ctx context.Context) {
+			accounts.ZCode.RunAutoClaim(ctx, log)
+		})()
 	}
 	errCh := make(chan error, 1)
 	go func() {
@@ -219,6 +205,21 @@ func runServe(cfg *config.Config) error {
 
 // listenerTLSConfig requires TLS 1.2 or newer when a certificate is configured.
 // An empty certificate leaves the listener plaintext.
+// runBackground starts fn in a goroutine with a cancelable child of ctx. The
+// returned stop cancels that context and waits for fn to return.
+func runBackground(ctx context.Context, fn func(context.Context)) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 func listenerTLSConfig(server config.ServerConfig) *tls.Config {
 	if server.TLSCertFile == "" {
 		return nil

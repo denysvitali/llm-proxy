@@ -20,13 +20,9 @@ type openAIResponse struct {
 	Usage openAIUsage `json:"usage"`
 }
 
-type openAIMessageOut struct {
-	Content          string           `json:"content"`
-	ContentPresent   bool             `json:"-"`
-	Refusal          *string          `json:"refusal,omitempty"`
-	ReasoningContent string           `json:"reasoning_content"`
-	ToolCalls        []openAIToolCall `json:"tool_calls"`
-}
+// openAIMessageOut is an upstream chat message or streamed delta; its tool
+// calls carry the index that streamed deltas need.
+type openAIMessageOut = chatMessage[openAIToolCall]
 
 type openAIUsage = chatUsageOut
 

@@ -120,13 +120,7 @@ func TestMistralClientAPIs(t *testing.T) {
 					if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Hello from Mistral") {
 						t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
 					}
-					if streaming {
-						if rec.Header().Get("Content-Type") != "text/event-stream" || !strings.Contains(rec.Body.String(), client.responseEnd) {
-							t.Fatalf("incomplete stream: %s", rec.Body)
-						}
-					} else if !json.Valid(rec.Body.Bytes()) {
-						t.Fatalf("invalid JSON: %s", rec.Body)
-					}
+					requireClientEncoding(t, rec, streaming, client.responseEnd)
 					if client.path == "/v1/chat/completions" && rec.Body.String() != responseFor(streaming, chatResponse, chatStream) {
 						t.Fatal("native chat response was changed")
 					}

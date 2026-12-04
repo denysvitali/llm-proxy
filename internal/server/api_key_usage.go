@@ -24,8 +24,14 @@ type apiKeyUsageCache[T any] struct {
 	at    time.Time
 }
 
-// newAPIKeyUsageCache binds to the first enabled backend of the given type.
-func newAPIKeyUsageCache[T any](backends []config.BackendConfig, backendType string, fetcher func(baseURL, key string) func(context.Context) (T, error)) *apiKeyUsageCache[T] {
+// usageClient reads a plan usage snapshot with its configured API key.
+type usageClient[T any] interface {
+	Usage(context.Context) (T, error)
+}
+
+// newAPIKeyUsageCache binds to the first enabled backend of the given type,
+// building its client with the backend package's New(baseURL, key).
+func newAPIKeyUsageCache[T any, C usageClient[T]](backends []config.BackendConfig, backendType string, newClient func(baseURL, key string) C) *apiKeyUsageCache[T] {
 	for _, bc := range backends {
 		if bc.Type != backendType || !bc.IsEnabled() {
 			continue
@@ -34,7 +40,7 @@ func newAPIKeyUsageCache[T any](backends []config.BackendConfig, backendType str
 		if key == "" {
 			return nil
 		}
-		return &apiKeyUsageCache[T]{fetch: fetcher(bc.BaseURL, key)}
+		return &apiKeyUsageCache[T]{fetch: newClient(bc.BaseURL, key).Usage}
 	}
 	return nil
 }

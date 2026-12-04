@@ -7,7 +7,10 @@ import (
 )
 
 func TestBufferedUnsupportedOutputBoundaries(t *testing.T) {
-	for _, output := range []string{
+	requireOutputsRejected(t, map[string]func([]byte, string) ([]byte, error){
+		"chat":     ChatFromResponses,
+		"messages": func(b []byte, m string) ([]byte, error) { return FromResponses(b, m, false) },
+	}, func(output string) string { return `{"status":"completed","output":` + output + `}` }, []string{
 		`[{"type":"web_search_call","status":"completed"}]`,
 		`[{"type":"custom_tool_call","name":"shell","input":"pwd"}]`,
 		`[{"type":"reasoning","summary":[{"type":"other","text":"lost"}]}]`,
@@ -32,21 +35,11 @@ func TestBufferedUnsupportedOutputBoundaries(t *testing.T) {
 		`[{"type":"reasoning","summary":[],"role":"assistant"}]`,
 		`[{"type":"function_call","name":"lookup","arguments":"{}","content":[]}]`,
 		`[{"type":"function_call","name":"lookup","arguments":"{}","summary":null}]`,
-	} {
-		body := []byte(`{"status":"completed","output":` + output + `}`)
-		for name, convert := range map[string]func([]byte, string) ([]byte, error){
-			"chat":     ChatFromResponses,
-			"messages": func(b []byte, m string) ([]byte, error) { return FromResponses(b, m, false) },
-		} {
-			t.Run(name+"/"+output, func(t *testing.T) {
-				if got, err := convert(body, "m"); err == nil {
-					t.Fatalf("unsupported output silently converted: %s", got)
-				}
-			})
-		}
-	}
+	})
 
-	for _, block := range []string{
+	requireOutputsRejected(t, map[string]func([]byte, string) ([]byte, error){
+		"chat": ChatFromAnthropic, "responses": ResponsesFromAnthropic,
+	}, func(block string) string { return `{"stop_reason":"end_turn","content":[` + block + `]}` }, []string{
 		`{"type":"redacted_thinking","data":"opaque"}`,
 		`{"type":"server_tool_use","id":"srv","name":"web_search","input":{}}`,
 		`{"type":"image","source":{"type":"url","url":"https://example.com/i"}}`,
@@ -56,20 +49,12 @@ func TestBufferedUnsupportedOutputBoundaries(t *testing.T) {
 		`{"type":"text","text":"answer","citations":[{"type":"char_location","start_char_index":0}]}`,
 		`{"type":"tool_use","name":"lookup","input":null}`,
 		`{"type":"tool_use","input":{}}`,
-	} {
-		body := []byte(`{"stop_reason":"end_turn","content":[` + block + `]}`)
-		for name, convert := range map[string]func([]byte, string) ([]byte, error){
-			"chat": ChatFromAnthropic, "responses": ResponsesFromAnthropic,
-		} {
-			t.Run(name+"/"+block, func(t *testing.T) {
-				if got, err := convert(body, "m"); err == nil {
-					t.Fatalf("unsupported output silently converted: %s", got)
-				}
-			})
-		}
-	}
+	})
 
-	for _, fields := range []string{
+	requireOutputsRejected(t, map[string]func([]byte, string) ([]byte, error){
+		"responses": ResponsesFromChat,
+		"messages":  func(b []byte, m string) ([]byte, error) { return FromOpenAI(b, m, false) },
+	}, func(fields string) string { return `{"choices":[{"finish_reason":"stop","message":{` + fields + `}}]}` }, []string{
 		`"audio":{"id":"audio"}`, `"function_call":{"name":"lookup","arguments":"{}"}`,
 		`"reasoning_details":[{"type":"reasoning.unknown","data":"opaque"}]`,
 		`"annotations":[{"type":"url_citation","url":"https://example.com"}]`,
@@ -77,13 +62,17 @@ func TestBufferedUnsupportedOutputBoundaries(t *testing.T) {
 		`"content":[{"type":"text","text":null}]`,
 		`"content":[{"type":"text"}]`,
 		`"content":[{"type":"thinking","thinking":[{"type":"other","text":"lost"}]}]`,
-	} {
-		body := []byte(`{"choices":[{"finish_reason":"stop","message":{` + fields + `}}]}`)
-		for name, convert := range map[string]func([]byte, string) ([]byte, error){
-			"responses": ResponsesFromChat,
-			"messages":  func(b []byte, m string) ([]byte, error) { return FromOpenAI(b, m, false) },
-		} {
-			t.Run(name+"/"+fields, func(t *testing.T) {
+	})
+}
+
+// requireOutputsRejected asserts that every converter rejects each fragment
+// once envelope wraps it into a complete upstream response body.
+func requireOutputsRejected(t *testing.T, converters map[string]func([]byte, string) ([]byte, error), envelope func(string) string, fragments []string) {
+	t.Helper()
+	for _, fragment := range fragments {
+		body := []byte(envelope(fragment))
+		for name, convert := range converters {
+			t.Run(name+"/"+fragment, func(t *testing.T) {
 				if got, err := convert(body, "m"); err == nil {
 					t.Fatalf("unsupported output silently converted: %s", got)
 				}
