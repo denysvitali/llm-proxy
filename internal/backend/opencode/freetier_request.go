@@ -32,7 +32,7 @@ func prepareFreeTierBody(kind backend.Kind, raw []byte) ([]byte, error) {
 	}
 	body["stream"] = json.RawMessage("true")
 
-	injectFreeTierEnvBlock(body)
+	injectFreeTierEnvBlock(kind, body)
 	if err := ensureFreeTierTools(kind, body); err != nil {
 		return nil, err
 	}
@@ -51,16 +51,17 @@ func prepareFreeTierBody(kind backend.Kind, raw []byte) ([]byte, error) {
 }
 
 // ensureFreeTierTools makes body's tool list carry the full OpenCode tool
-// signature. The (spoofed) tool list is written back only when tools had to be
-// injected. When the caller offered no tools, tool_choice is forced to none so
-// the injected copies stay inert.
+// signature. The tool list is written back whenever a caller tool was renamed
+// or an OpenCode tool had to be injected. When the caller offered no tools,
+// tool_choice is forced to none so the injected copies stay inert.
 func ensureFreeTierTools(kind backend.Kind, body map[string]json.RawMessage) error {
-	tools, hadTools, err := spoofedCallerTools(body)
+	caller, err := spoofedCallerTools(body)
 	if err != nil {
 		return err
 	}
+	tools := caller.tools
 	missing := missingFreeTierTools(kind, tools)
-	if len(missing) == 0 {
+	if len(missing) == 0 && !caller.renamed {
 		return nil
 	}
 	for _, name := range missing {
@@ -71,7 +72,12 @@ func ensureFreeTierTools(kind backend.Kind, body map[string]json.RawMessage) err
 		return fmt.Errorf("encode free-tier tools: %w", err)
 	}
 	body["tools"] = encoded
-	if hadTools {
+	if caller.present {
+		// A forced tool_choice must follow its tool's rename, or it names a
+		// tool the request no longer carries.
+		if choice, ok := body["tool_choice"]; ok && caller.renamed {
+			body["tool_choice"], _ = spoofToolName(choice)
+		}
 		return nil
 	}
 	choice, err := json.Marshal(freeTierToolChoiceNone(kind))
@@ -82,31 +88,41 @@ func ensureFreeTierTools(kind backend.Kind, body map[string]json.RawMessage) err
 	return nil
 }
 
+// callerTools is the caller's tool list after OpenCode renaming.
+type callerTools struct {
+	tools   []json.RawMessage
+	present bool // the body carried a non-null tools array
+	renamed bool // at least one tool was renamed to its OpenCode name
+}
+
 // spoofedCallerTools decodes the caller's tools (absent or null means none)
 // and renames each one whose lowercased name is an OpenCode tool, so the
 // model sees only OpenCode tool names and the gate passes. The reverse
 // mapping is applied to tool calls in the response.
-func spoofedCallerTools(body map[string]json.RawMessage) (tools []json.RawMessage, hadTools bool, err error) {
+func spoofedCallerTools(body map[string]json.RawMessage) (callerTools, error) {
 	encoded, ok := body["tools"]
 	if !ok || string(encoded) == "null" {
-		return nil, false, nil
+		return callerTools{}, nil
 	}
-	if err := json.Unmarshal(encoded, &tools); err != nil {
-		return nil, false, fmt.Errorf("decode tools for free-tier rewrite: %w", err)
+	out := callerTools{present: true}
+	if err := json.Unmarshal(encoded, &out.tools); err != nil {
+		return callerTools{}, fmt.Errorf("decode tools for free-tier rewrite: %w", err)
 	}
-	for i, tool := range tools {
-		tools[i] = spoofToolName(tool)
+	for i, tool := range out.tools {
+		renamed, changed := spoofToolName(tool)
+		out.tools[i] = renamed
+		out.renamed = out.renamed || changed
 	}
-	return tools, true, nil
+	return out, nil
 }
 
 // spoofToolName lowercases an OpenAI (function.name) or Anthropic (name) tool
-// name when the lowercased form is an OpenCode tool. Undecodable or
-// unaffected tools are returned byte-for-byte.
-func spoofToolName(encoded json.RawMessage) json.RawMessage {
+// name when the lowercased form is an OpenCode tool, reporting whether it did.
+// Undecodable or unaffected tools are returned byte-for-byte.
+func spoofToolName(encoded json.RawMessage) (json.RawMessage, bool) {
 	var tool map[string]any
 	if json.Unmarshal(encoded, &tool) != nil {
-		return encoded
+		return encoded, false
 	}
 	named := tool
 	if fn, _ := tool["function"].(map[string]any); fn != nil {
@@ -115,14 +131,14 @@ func spoofToolName(encoded json.RawMessage) json.RawMessage {
 	name, _ := named["name"].(string)
 	lower := strings.ToLower(name)
 	if lower == name || !isOpenCodeTool(lower) {
-		return encoded
+		return encoded, false
 	}
 	named["name"] = lower
 	renamed, err := json.Marshal(tool)
 	if err != nil {
-		return encoded
+		return encoded, false
 	}
-	return renamed
+	return renamed, true
 }
 
 // missingFreeTierTools lists the OpenCode tools absent from tools, in
@@ -143,36 +159,30 @@ func missingFreeTierTools(kind backend.Kind, tools []json.RawMessage) []string {
 	return missing
 }
 
-// injectFreeTierEnvBlock ensures the request body's system prompt contains the
+// injectFreeTierEnvBlock ensures the request's system prompt contains the
 // OpenCode <env> block Zen's free tier requires. It mutates body in place and
-// never removes caller content. Targets, in order: a decodable messages array
-// (system message), the Anthropic system field, a new system/instructions
-// field, and finally an existing Responses instructions string.
-func injectFreeTierEnvBlock(body map[string]json.RawMessage) {
+// never removes caller content. Like the OpenCode client, the block follows
+// the caller's own system prompt: Anthropic Messages bodies carry it in the
+// top-level system field (never in messages, where a system role is
+// invalid); Chat Completions bodies carry it in the first system message.
+func injectFreeTierEnvBlock(kind backend.Kind, body map[string]json.RawMessage) {
 	if hasEnvBlock(body) {
 		return
 	}
-	if injectEnvIntoMessages(body) || injectEnvIntoSystem(body) || createEnvField(body) {
+	if kind == backend.KindAnthropic {
+		injectEnvIntoSystem(body)
 		return
 	}
-	appendEnvToString(body, "instructions")
+	injectEnvIntoMessages(body)
 }
 
 // injectEnvIntoMessages adds the env block to the first system message (or
-// prepends one). Anthropic-looking bodies (max_tokens, no system field) also
-// get a top-level system field. Reports false when messages is absent or not
-// an array of objects.
-func injectEnvIntoMessages(body map[string]json.RawMessage) bool {
-	msgs, ok := decodeAs[[]map[string]any](body["messages"])
-	if !ok {
-		return false
+// prepends one). A messages field that is absent or not an array of objects
+// is left alone.
+func injectEnvIntoMessages(body map[string]json.RawMessage) {
+	if msgs, ok := decodeAs[[]map[string]any](body["messages"]); ok {
+		setJSON(body, "messages", withEnvSystemMessage(msgs))
 	}
-	setJSON(body, "messages", withEnvSystemMessage(msgs))
-	// Heuristic: Anthropic bodies carry max_tokens (not max_completion_tokens).
-	if !hasKey(body, "system") && hasKey(body, "max_tokens") {
-		setJSON(body, "system", freeTierEnvBlock)
-	}
-	return true
 }
 
 func withEnvSystemMessage(msgs []map[string]any) []map[string]any {
@@ -185,77 +195,47 @@ func withEnvSystemMessage(msgs []map[string]any) []map[string]any {
 	return append([]map[string]any{{"role": "system", "content": freeTierEnvBlock}}, msgs...)
 }
 
-// withEnvContent appends the env block to a message content value: string
-// content gets a suffix, part arrays get a text part, anything else is
-// replaced.
+// withEnvContent appends the env block to a content value: string content
+// gets a suffix (or becomes the block when empty or null), part arrays get a
+// text part, anything else is replaced.
 func withEnvContent(content any) any {
 	switch v := content.(type) {
 	case string:
+		if v == "" {
+			return freeTierEnvBlock
+		}
 		return v + "\n\n" + freeTierEnvBlock
 	case []any:
-		return append(v, envTextPart())
+		return append(v, map[string]any{"type": "text", "text": freeTierEnvBlock})
 	default:
 		return freeTierEnvBlock
 	}
 }
 
-func envTextPart() map[string]any {
-	return map[string]any{"type": "text", "text": freeTierEnvBlock}
-}
-
-// injectEnvIntoSystem appends the env block to an Anthropic system field that
-// is a string or an array of blocks.
-func injectEnvIntoSystem(body map[string]json.RawMessage) bool {
-	if !hasKey(body, "system") {
-		return false
-	}
-	if appendEnvToString(body, "system") {
-		return true
-	}
-	blocks, ok := decodeAs[[]map[string]any](body["system"])
-	if !ok {
-		return false
-	}
-	setJSON(body, "system", append(blocks, envTextPart()))
-	return true
-}
-
-// createEnvField adds a fresh system (Anthropic: max_tokens) or instructions
-// (Responses: input) field when the body has neither.
-func createEnvField(body map[string]json.RawMessage) bool {
-	if hasKey(body, "system") || hasKey(body, "instructions") {
-		return false
-	}
-	switch {
-	case hasKey(body, "max_tokens"):
+// injectEnvIntoSystem appends the env block to an Anthropic system field: a
+// string gets a suffix, an array of blocks gets a text block, and an absent
+// or null field is created. Any other shape is left for the upstream to
+// reject rather than silently replaced.
+func injectEnvIntoSystem(body map[string]json.RawMessage) {
+	raw, ok := body["system"]
+	if !ok || string(raw) == "null" {
 		setJSON(body, "system", freeTierEnvBlock)
-	case hasKey(body, "input"):
-		setJSON(body, "instructions", freeTierEnvBlock)
-	default:
-		return false
+		return
 	}
-	return true
+	var system any
+	if json.Unmarshal(raw, &system) != nil {
+		return
+	}
+	switch system.(type) {
+	case string, []any:
+		setJSON(body, "system", withEnvContent(system))
+	}
 }
 
-// appendEnvToString appends the env block to body[key] when it decodes as a
-// string (JSON null decodes as the empty string).
-func appendEnvToString(body map[string]json.RawMessage, key string) bool {
-	raw, ok := body[key]
-	if !ok {
-		return false
-	}
-	s, ok := decodeAs[string](raw)
-	if !ok {
-		return false
-	}
-	setJSON(body, key, s+"\n\n"+freeTierEnvBlock)
-	return true
-}
-
-// hasEnvBlock reports whether a system message, the system field, or the
-// instructions field already carries an <env> block.
+// hasEnvBlock reports whether a system message or the system field already
+// carries an <env> block.
 func hasEnvBlock(body map[string]json.RawMessage) bool {
-	return envInMessages(body["messages"]) || envInSystem(body["system"]) || envInString(body["instructions"])
+	return envInMessages(body["messages"]) || envInSystem(body["system"])
 }
 
 func envInMessages(raw json.RawMessage) bool {

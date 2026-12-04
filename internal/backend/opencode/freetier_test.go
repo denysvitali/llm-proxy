@@ -311,26 +311,43 @@ func freeTierSSEServer(t *testing.T, contentType, reply string, gotBody, gotCT *
 }
 
 func TestPrepareFreeTierBodyEnvBlockPlacement(t *testing.T) {
-	env := freeTierEnvBlock
-	envJSON, _ := json.Marshal(env)
-	suffixed, _ := json.Marshal("sys\n\n" + env)
-	existing, _ := json.Marshal("<env>x</env>")
+	envJSON, _ := json.Marshal(freeTierEnvBlock)
+	suffixed, _ := json.Marshal("sys\n\n" + freeTierEnvBlock)
+	envBlock := `{"text":` + string(envJSON) + `,"type":"text"}`
+	const (
+		chat      = backend.KindOpenAIChat
+		anthropic = backend.KindAnthropic
+	)
 	for _, tt := range []struct {
-		name, in, field, want string
+		name string
+		kind backend.Kind
+		in   string
+		// want maps each checked field to its expected JSON; "" means absent.
+		want map[string]string
 	}{
-		{"chat system string", `{"messages":[{"role":"system","content":"sys"}]}`, "messages", `[{"content":` + string(suffixed) + `,"role":"system"}]`},
-		{"chat system parts", `{"messages":[{"role":"system","content":[]}]}`, "messages", `[{"content":[{"text":` + string(envJSON) + `,"type":"text"}],"role":"system"}]`},
-		{"chat prepends system", `{"messages":[{"role":"user","content":"hi"}]}`, "messages", `[{"content":` + string(envJSON) + `,"role":"system"},{"content":"hi","role":"user"}]`},
-		{"anthropic messages adds system", `{"max_tokens":1,"messages":[]}`, "system", string(envJSON)},
-		{"anthropic system string", `{"system":"sys"}`, "system", string(suffixed)},
-		{"anthropic system blocks", `{"system":[]}`, "system", `[{"text":` + string(envJSON) + `,"type":"text"}]`},
-		{"anthropic system created", `{"max_tokens":1}`, "system", string(envJSON)},
-		{"responses instructions created", `{"input":"hi"}`, "instructions", string(envJSON)},
-		{"responses instructions appended", `{"input":"hi","instructions":"sys"}`, "instructions", string(suffixed)},
-		{"existing env untouched", `{"system":"<env>x</env>","max_tokens":1}`, "system", string(existing)},
+		{"chat system string", chat, `{"messages":[{"role":"system","content":"sys"}]}`,
+			map[string]string{"messages": `[{"content":` + string(suffixed) + `,"role":"system"}]`, "system": ""}},
+		{"chat system parts", chat, `{"messages":[{"role":"system","content":[]}]}`,
+			map[string]string{"messages": `[{"content":[` + envBlock + `],"role":"system"}]`}},
+		{"chat prepends system", chat, `{"max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`,
+			map[string]string{"messages": `[{"content":` + string(envJSON) + `,"role":"system"},{"content":"hi","role":"user"}]`, "system": ""}},
+		{"anthropic string system", anthropic, `{"system":"sys","messages":[{"role":"user","content":"hi"}]}`,
+			map[string]string{"system": string(suffixed), "messages": `[{"role":"user","content":"hi"}]`}},
+		{"anthropic block system", anthropic, `{"system":[{"type":"text","text":"sys"}],"messages":[]}`,
+			map[string]string{"system": `[{"text":"sys","type":"text"},` + envBlock + `]`, "messages": `[]`}},
+		{"anthropic no system", anthropic, `{"messages":[{"role":"user","content":"hi"}]}`,
+			map[string]string{"system": string(envJSON), "messages": `[{"role":"user","content":"hi"}]`}},
+		{"anthropic null system", anthropic, `{"system":null,"messages":[]}`,
+			map[string]string{"system": string(envJSON)}},
+		{"anthropic empty string system", anthropic, `{"system":""}`,
+			map[string]string{"system": string(envJSON)}},
+		{"anthropic existing env untouched", anthropic, `{"system":"<env>x</env>","messages":[]}`,
+			map[string]string{"system": `"\u003cenv\u003ex\u003c/env\u003e"`, "messages": `[]`}},
+		{"anthropic existing env in blocks", anthropic, `{"system":[{"type":"text","text":"<env>x</env>"}]}`,
+			map[string]string{"system": `[{"type":"text","text":"\u003cenv\u003ex\u003c/env\u003e"}]`}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			out, err := prepareFreeTierBody(backend.KindAnthropic, []byte(tt.in))
+			out, err := prepareFreeTierBody(tt.kind, []byte(tt.in))
 			if err != nil {
 				t.Fatalf("prepareFreeTierBody: %v", err)
 			}
@@ -338,8 +355,18 @@ func TestPrepareFreeTierBodyEnvBlockPlacement(t *testing.T) {
 			if err := json.Unmarshal(out, &body); err != nil {
 				t.Fatalf("unmarshal: %v", err)
 			}
-			if got := string(body[tt.field]); got != tt.want {
-				t.Errorf("%s = %s, want %s", tt.field, got, tt.want)
+			for field, want := range tt.want {
+				if got := string(body[field]); got != want {
+					t.Errorf("%s = %s, want %s", field, got, want)
+				}
+			}
+			// Idempotent: a second pass must not add another block.
+			again, err := prepareFreeTierBody(tt.kind, out)
+			if err != nil {
+				t.Fatalf("second prepareFreeTierBody: %v", err)
+			}
+			if strings.Count(string(again), "\\u003cenv\\u003e")+strings.Count(string(again), "<env>") != 1 {
+				t.Errorf("env block not idempotent: %s", again)
 			}
 		})
 	}
@@ -379,7 +406,7 @@ func TestFreeTierToolSpoofRoundTrip(t *testing.T) {
 	if len(m) != 1 || m["read"] != "Read" {
 		t.Fatalf("tool map = %v", m)
 	}
-	resp := renameToolCallsInChatJSON([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"read"}},{"function":{"name":"glob"}}]}}]}`), m)
+	resp := renameToolCallsInJSON([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"read"}},{"function":{"name":"glob"}}]}}]}`), m)
 	if want := `{"choices":[{"message":{"tool_calls":[{"function":{"name":"Read"}},{"function":{"name":"glob"}}]}}]}`; string(resp) != want {
 		t.Errorf("renamed = %s, want %s", resp, want)
 	}
@@ -389,27 +416,71 @@ func TestFreeTierToolSpoofRoundTrip(t *testing.T) {
 	}
 }
 
-func TestAggregateAnthropicSSEBlocks(t *testing.T) {
-	sse := strings.Join([]string{
-		`data: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":3}}}`,
-		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
-		`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}`,
-		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}}`,
-		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu","name":"read"}}`,
-		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}`,
-		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"1}"}}`,
-		`data: {"type":"content_block_stop","index":1}`,
-		`data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu2","name":"grep"}}`,
-		`data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{trunc"}}`,
-		`data: {"type":"content_block_delta","index":-1,"delta":{"type":"text_delta","text":"ignored"}}`,
-		`data: {"type":"message_delta","usage":{"output_tokens":9}}`,
-	}, "\n")
-	out, err := aggregateAnthropicSSE(strings.NewReader(sse))
-	if err != nil {
-		t.Fatalf("aggregate: %v", err)
+// A caller that already sends every OpenCode tool, only capitalised
+// differently, needs no injection but must still see its tools renamed in the
+// forwarded body, or Zen's tool-signature check fails.
+func TestPrepareFreeTierBodyWritesRenamesWithoutInjection(t *testing.T) {
+	for _, kind := range []backend.Kind{backend.KindOpenAIChat, backend.KindAnthropic} {
+		t.Run(string(kind), func(t *testing.T) {
+			var tools []map[string]any
+			for _, name := range freeTierTools {
+				upper := strings.ToUpper(name[:1]) + name[1:]
+				if kind == backend.KindAnthropic {
+					tools = append(tools, map[string]any{"name": upper, "input_schema": map[string]any{"type": "object"}})
+				} else {
+					tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": upper}})
+				}
+			}
+			in, _ := json.Marshal(map[string]any{"model": "m", "messages": []any{}, "tools": tools})
+			out, err := prepareFreeTierBody(kind, in)
+			if err != nil {
+				t.Fatalf("prepareFreeTierBody: %v", err)
+			}
+			var body struct {
+				Tools      []json.RawMessage `json:"tools"`
+				ToolChoice json.RawMessage   `json:"tool_choice"`
+			}
+			if err := json.Unmarshal(out, &body); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if len(body.Tools) != len(freeTierTools) {
+				t.Fatalf("tools = %d, want %d (nothing injected)", len(body.Tools), len(freeTierTools))
+			}
+			for i, want := range freeTierTools {
+				if got := toolName(kind, body.Tools[i]); got != want {
+					t.Errorf("tool %d = %q, want %q", i, got, want)
+				}
+			}
+			if body.ToolChoice != nil {
+				t.Errorf("tool_choice = %s, want absent when the caller had tools", body.ToolChoice)
+			}
+		})
 	}
-	want := `{"content":[{"text":"x","thinking":"hm","type":"thinking"},{"id":"tu","input":{"a":1},"name":"read","type":"tool_use"},{"id":"tu2","input":{},"name":"grep","type":"tool_use"}],"id":"msg_1","role":"assistant","stop_reason":"tool_use","stop_sequence":null,"type":"message","usage":{"input_tokens":3,"output_tokens":9}}`
-	if string(out) != want {
-		t.Errorf("aggregate =\n%s\nwant\n%s", out, want)
+}
+
+// Anthropic clients (e.g. Claude Code) must get tool_use names back in their
+// own capitalisation, buffered and streamed, and a forced tool_choice must
+// follow the rename.
+func TestFreeTierAnthropicToolNamesRoundTrip(t *testing.T) {
+	in := []byte(`{"model":"m","messages":[],"tools":[{"name":"Read","input_schema":{"type":"object"}}],"tool_choice":{"type":"tool","name":"Read"}}`)
+	out, err := prepareFreeTierBody(backend.KindAnthropic, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		ToolChoice struct{ Name string } `json:"tool_choice"`
+	}
+	if err := json.Unmarshal(out, &body); err != nil || body.ToolChoice.Name != "read" {
+		t.Fatalf("tool_choice = %+v (%v), want read", body.ToolChoice, err)
+	}
+
+	m := computeToolNameMap(in)
+	resp := renameToolCallsInJSON([]byte(`{"content":[{"type":"text","text":"read"},{"type":"tool_use","id":"t","name":"read","input":{}}]}`), m)
+	if want := `{"content":[{"text":"read","type":"text"},{"id":"t","input":{},"name":"Read","type":"tool_use"}]}`; string(resp) != want {
+		t.Errorf("renamed = %s, want %s", resp, want)
+	}
+	stream, _ := io.ReadAll(newToolNameRenamingReader(strings.NewReader("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{}}}\n\n"), m))
+	if !strings.Contains(string(stream), `"name":"Read"`) || !strings.HasPrefix(string(stream), "event: content_block_start\n") {
+		t.Errorf("renamed stream = %q", stream)
 	}
 }

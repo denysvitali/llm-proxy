@@ -53,10 +53,11 @@ func userToolNames(raw []byte) []string {
 	return out
 }
 
-// renameToolCallsInChatJSON renames OpenCode tool-call names back to the
-// caller's original names using the provided reverse map. Bodies that are not
-// JSON or contain no tool calls are returned unchanged.
-func renameToolCallsInChatJSON(body []byte, m map[string]string) []byte {
+// renameToolCallsInJSON renames OpenCode tool-call names back to the
+// caller's original names in a buffered Chat (choices[].message.tool_calls)
+// or Anthropic (content[] tool_use blocks) response. Bodies that are not JSON
+// or contain no tool calls are returned unchanged.
+func renameToolCallsInJSON(body []byte, m map[string]string) []byte {
 	if len(m) == 0 {
 		return body
 	}
@@ -65,6 +66,10 @@ func renameToolCallsInChatJSON(body []byte, m map[string]string) []byte {
 		return body
 	}
 	renameChoiceToolCalls(obj, "message", m)
+	content, _ := obj["content"].([]any)
+	for _, block := range content {
+		renameToolUse(block, m)
+	}
 	out, err := json.Marshal(obj)
 	if err != nil {
 		return body
@@ -72,11 +77,15 @@ func renameToolCallsInChatJSON(body []byte, m map[string]string) []byte {
 	return out
 }
 
-func renameToolCallsInChatChunk(obj map[string]any, m map[string]string) {
+// renameToolCallsInChunk renames tool calls in one stream event: Chat chunks
+// carry them under choices[].delta, Anthropic content_block_start events as a
+// tool_use content_block.
+func renameToolCallsInChunk(obj map[string]any, m map[string]string) {
 	if len(m) == 0 {
 		return
 	}
 	renameChoiceToolCalls(obj, "delta", m)
+	renameToolUse(obj["content_block"], m)
 }
 
 // renameChoiceToolCalls renames tool calls in place under
@@ -89,20 +98,25 @@ func renameChoiceToolCalls(obj map[string]any, field string, m map[string]string
 		msg, _ := cm[field].(map[string]any)
 		calls, _ := msg["tool_calls"].([]any)
 		for _, tc := range calls {
-			renameToolCall(tc, m)
+			cm, _ := tc.(map[string]any)
+			fn, _ := cm["function"].(map[string]any)
+			renameNamed(fn, m)
 		}
 	}
 }
 
-func renameToolCall(call any, m map[string]string) {
-	cm, _ := call.(map[string]any)
-	fn, _ := cm["function"].(map[string]any)
-	if fn == nil {
-		return
+// renameToolUse renames an Anthropic tool_use block in place.
+func renameToolUse(block any, m map[string]string) {
+	bm, _ := block.(map[string]any)
+	if bm["type"] == "tool_use" {
+		renameNamed(bm, m)
 	}
-	name, _ := fn["name"].(string)
+}
+
+func renameNamed(obj map[string]any, m map[string]string) {
+	name, _ := obj["name"].(string)
 	if orig, ok := m[name]; ok && name != "" {
-		fn["name"] = orig
+		obj["name"] = orig
 	}
 }
 
@@ -198,7 +212,7 @@ func renameDataLine(line string, m map[string]string) string {
 	if json.Unmarshal([]byte(payload), &obj) != nil {
 		return line
 	}
-	renameToolCallsInChatChunk(obj, m)
+	renameToolCallsInChunk(obj, m)
 	encoded, err := json.Marshal(obj)
 	if err != nil {
 		return line
@@ -211,4 +225,18 @@ func (r *toolNameRenamingReader) Close() error {
 		return r.closer.Close()
 	}
 	return nil
+}
+
+// sseData extracts the payload from one SSE line. ok is false for blank,
+// comment, and non-data lines.
+func sseData(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "data:") {
+		return "", false
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if payload == "" {
+		return "", false
+	}
+	return payload, true
 }

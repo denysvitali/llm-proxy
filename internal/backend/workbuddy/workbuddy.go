@@ -3,7 +3,6 @@
 package workbuddy
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
+	"github.com/denysvitali/llm-proxy/internal/translate"
 )
 
 const (
@@ -178,7 +178,7 @@ func (c *Client) Send(ctx context.Context, req *backend.Request) (*backend.Respo
 	if req.Streaming || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &backend.Response{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: resp.Body}, nil
 	}
-	aggregated, err := aggregateSSE(resp.Body)
+	aggregated, err := translate.AggregateChatStream(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
 		return nil, fmt.Errorf("decode WorkBuddy stream: %w", err)
@@ -368,103 +368,4 @@ func setAccountHeaders(h http.Header, credentials Credentials) {
 func randomUUID() string {
 	x := randomHex(32)
 	return x[:8] + "-" + x[8:12] + "-4" + x[13:16] + "-a" + x[17:20] + "-" + x[20:]
-}
-
-// aggregateSSE folds a Chat Completions stream into one completion. It has no
-// terminal state: every decodable chunk merges into the accumulators, the last
-// non-empty finish_reason wins (default "stop"), and only EOF or a scanner
-// error ends aggregation; [DONE] is skipped like any other non-chunk line.
-func aggregateSSE(r io.Reader) ([]byte, error) {
-	var id, model string
-	var created float64
-	var content, reasoning strings.Builder
-	var calls []map[string]any
-	finish := "stop"
-	usage := map[string]any{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-	s := bufio.NewScanner(r)
-	s.Buffer(make([]byte, 64*1024), 4<<20)
-	for s.Scan() {
-		line := strings.TrimSpace(s.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "[DONE]" {
-			continue
-		}
-		var chunk map[string]any
-		if json.Unmarshal([]byte(data), &chunk) != nil {
-			continue
-		}
-		if v, ok := chunk["id"].(string); ok {
-			id = v
-		}
-		if v, ok := chunk["model"].(string); ok {
-			model = v
-		}
-		if v, ok := chunk["created"].(float64); ok {
-			created = v
-		}
-		if v, ok := chunk["usage"].(map[string]any); ok {
-			usage = v
-		}
-		choices, _ := chunk["choices"].([]any)
-		if len(choices) == 0 {
-			continue
-		}
-		choice, _ := choices[0].(map[string]any)
-		if v, ok := choice["finish_reason"].(string); ok && v != "" {
-			finish = v
-		}
-		delta, _ := choice["delta"].(map[string]any)
-		if v, ok := delta["content"].(string); ok {
-			content.WriteString(v)
-		}
-		if v, ok := delta["reasoning_content"].(string); ok {
-			reasoning.WriteString(v)
-		}
-		if values, ok := delta["tool_calls"].([]any); ok {
-			calls = appendToolDeltas(calls, values)
-		}
-	}
-	if err := s.Err(); err != nil {
-		return nil, err
-	}
-	message := map[string]any{"role": "assistant", "content": content.String()}
-	if reasoning.Len() > 0 {
-		message["reasoning_content"] = reasoning.String()
-	}
-	if len(calls) > 0 {
-		message["tool_calls"] = calls
-	}
-	return json.Marshal(map[string]any{"id": id, "object": "chat.completion", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "message": message, "finish_reason": finish}}, "usage": usage})
-}
-
-func appendToolDeltas(calls []map[string]any, values []any) []map[string]any {
-	for _, raw := range values {
-		d, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		idx := len(calls)
-		if n, ok := d["index"].(float64); ok {
-			idx = int(n)
-		}
-		for len(calls) <= idx {
-			calls = append(calls, map[string]any{"type": "function", "function": map[string]any{"name": "", "arguments": ""}})
-		}
-		call := calls[idx]
-		if v, ok := d["id"].(string); ok {
-			call["id"] = v
-		}
-		fn, _ := call["function"].(map[string]any)
-		incoming, _ := d["function"].(map[string]any)
-		if v, ok := incoming["name"].(string); ok {
-			fn["name"] = fn["name"].(string) + v
-		}
-		if v, ok := incoming["arguments"].(string); ok {
-			fn["arguments"] = fn["arguments"].(string) + v
-		}
-	}
-	return calls
 }

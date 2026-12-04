@@ -81,18 +81,3 @@ func TestToolNameRenamingReaderSourceState(t *testing.T) {
 		t.Fatalf("Read after error = %v, want EOF", err)
 	}
 }
-
-func TestAggregatorProgressGates(t *testing.T) {
-	if _, err := aggregateChatSSE(strings.NewReader("data: [DONE]\n")); err != nil {
-		t.Fatalf("chat stream with only [DONE] failed: %v", err)
-	}
-	if _, err := aggregateChatSSE(strings.NewReader(": keepalive\n")); err == nil {
-		t.Fatalf("silent chat stream succeeded")
-	}
-	if _, err := aggregateAnthropicSSE(strings.NewReader(`data: {"type":"ping"}` + "\n")); err != nil {
-		t.Fatalf("anthropic stream with an event failed: %v", err)
-	}
-	if _, err := aggregateAnthropicSSE(strings.NewReader("data: [DONE]\n")); err == nil {
-		t.Fatalf("silent anthropic stream succeeded")
-	}
-}

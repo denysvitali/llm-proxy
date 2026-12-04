@@ -713,10 +713,18 @@ requiring the OpenCode CLI, llm-proxy:
   native descending ID shape (`ses_`/`msg_` + 26 chars: 12 hex timestamp +
   14 base62) — Zen's free-tier gate returns 403 for any other format;
 - forces `"stream": true` on the upstream body (a hard non-stream gate);
-- injects the missing `bash`, `glob`, `grep`, and `read` tool definitions
-  (OpenAI or Anthropic shape, matching the wire) so the tool-signature check
-  passes; if the caller sent no tools, `tool_choice` is set to `none` so the
-  model does not call the injected copies;
+- appends OpenCode's `<env>` block to the system prompt unless one is already
+  present: the top-level `system` field for Messages requests (string or text
+  blocks; created when absent), the first system message for Chat Completions;
+- renames caller tools whose lowercase name is an OpenCode tool (`Read` →
+  `read`, including a forced `tool_choice`) and maps tool calls back to the
+  caller's names (Chat `tool_calls` and Messages `tool_use` blocks, buffered
+  or streamed);
+- injects any missing OpenCode tool definitions (`edit`, `execute`, `glob`,
+  `grep`, `question`, `read`, `shell`, `skill`, `subagent`, `webfetch`,
+  `websearch`, `write`; OpenAI or Anthropic shape, matching the wire) so the
+  tool-signature check passes; if the caller sent no tools, `tool_choice` is
+  set to `none` so the model does not call the injected copies;
 - aggregates the upstream SSE stream back into a JSON completion when the
   client asked for a non-streaming response.
 

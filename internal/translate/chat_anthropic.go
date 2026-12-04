@@ -445,11 +445,13 @@ type anthropicStreamContent struct {
 }
 
 type anthropicStreamDelta struct {
-	Type        string `json:"type"`
-	Text        string `json:"text"`
-	Thinking    string `json:"thinking"`
-	PartialJSON string `json:"partial_json"`
-	StopReason  string `json:"stop_reason"`
+	Type         string  `json:"type"`
+	Text         string  `json:"text"`
+	Thinking     string  `json:"thinking"`
+	Signature    string  `json:"signature"`
+	PartialJSON  string  `json:"partial_json"`
+	StopReason   string  `json:"stop_reason"`
+	StopSequence *string `json:"stop_sequence"`
 }
 
 // anthropicToChatPhase is the lifecycle of ChatStreamFromAnthropic.

@@ -285,12 +285,16 @@ func (c *Client) aggregateFreeTierResponse(kind backend.Kind, session string, re
 	if err != nil {
 		return nil, fmt.Errorf("read free-tier stream: %w", err)
 	}
-	aggregated, err := aggregateFreeTierStream(kind, bytes.NewReader(data))
+	aggregate := translate.AggregateChatStream
+	if kind == backend.KindAnthropic {
+		aggregate = translate.AggregateAnthropicStream
+	}
+	aggregated, err := aggregate(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	// Spoof: rename OpenCode tool calls back to the caller's original names.
-	aggregated = renameToolCallsInChatJSON(aggregated, c.toolMap(session))
+	aggregated = renameToolCallsInJSON(aggregated, c.toolMap(session))
 	header := resp.Header.Clone()
 	header.Set("Content-Type", "application/json")
 	header.Del("Content-Length")
