@@ -13,21 +13,25 @@ import (
 // endpoint. The open-source client uses plan metadata for entitlement status
 // and balances for quota counters; older billing/current responses are no
 // longer authoritative.
-type PlanUsage struct {
-	PlanID         string            `json:"plan_id"`
-	UserPlanID     string            `json:"user_plan_id,omitempty"`
-	Name           string            `json:"name,omitempty"`
-	Status         string            `json:"status,omitempty"`
-	Kind           string            `json:"kind,omitempty"`
-	Reason         string            `json:"reason,omitempty"`
-	TotalUnits     float64           `json:"total_units,omitempty"`
-	UsedUnits      float64           `json:"used_units,omitempty"`
-	AvailableUnits float64           `json:"available_units,omitempty"`
-	PeriodStart    int64             `json:"period_start,omitempty"`
-	PeriodEnd      int64             `json:"period_end,omitempty"`
-	StartsAt       int64             `json:"starts_at,omitempty"`
-	EndsAt         int64             `json:"ends_at,omitempty"`
-	Entitlements   []PlanEntitlement `json:"entitlements,omitempty"`
+type PlanUsage planFields[float64, int64, PlanEntitlement]
+
+// The provider sends numeric fields as numbers or strings. Share the wire
+// names with the dashboard while keeping normalization at the API boundary.
+type planFields[Units, Timestamp, Entitlement any] struct {
+	PlanID         string        `json:"plan_id"`
+	UserPlanID     string        `json:"user_plan_id,omitempty"`
+	Name           string        `json:"name,omitempty"`
+	Status         string        `json:"status,omitempty"`
+	Kind           string        `json:"kind,omitempty"`
+	Reason         string        `json:"reason,omitempty"`
+	TotalUnits     Units         `json:"total_units,omitempty"`
+	UsedUnits      Units         `json:"used_units,omitempty"`
+	AvailableUnits Units         `json:"available_units,omitempty"`
+	PeriodStart    Timestamp     `json:"period_start,omitempty"`
+	PeriodEnd      Timestamp     `json:"period_end,omitempty"`
+	StartsAt       Timestamp     `json:"starts_at,omitempty"`
+	EndsAt         Timestamp     `json:"ends_at,omitempty"`
+	Entitlements   []Entitlement `json:"entitlements,omitempty"`
 }
 
 // PlanEntitlement describes the model capability attached to a plan. It is
@@ -100,22 +104,7 @@ type PlanQuota struct {
 	Balances []PlanBalance `json:"balances"`
 }
 
-type planUsagePayload struct {
-	PlanID         string                   `json:"plan_id"`
-	UserPlanID     string                   `json:"user_plan_id"`
-	Name           string                   `json:"name"`
-	Status         string                   `json:"status"`
-	Kind           string                   `json:"kind"`
-	Reason         string                   `json:"reason"`
-	TotalUnits     flexibleFloat            `json:"total_units"`
-	UsedUnits      flexibleFloat            `json:"used_units"`
-	AvailableUnits flexibleFloat            `json:"available_units"`
-	PeriodStart    flexibleFloat            `json:"period_start"`
-	PeriodEnd      flexibleFloat            `json:"period_end"`
-	StartsAt       flexibleFloat            `json:"starts_at"`
-	EndsAt         flexibleFloat            `json:"ends_at"`
-	Entitlements   []planEntitlementPayload `json:"entitlements"`
-}
+type planUsagePayload planFields[flexibleFloat, flexibleFloat, planEntitlementPayload]
 
 type planEntitlementPayload struct {
 	EntitlementID string        `json:"entitlement_id"`

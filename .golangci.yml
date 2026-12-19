@@ -9,9 +9,9 @@ linters:
     - nestif
   settings:
     dupl:
-      # Strict: flag clones of 50+ tokens, tests included. Extract helpers or
+      # Strict: flag clones of 48+ tokens, tests included. Extract helpers or
       # table-drive instead of copying.
-      threshold: 50
+      threshold: 48
     gocognit:
       # Split state machines and long converters into per-case helpers.
       min-complexity: 40
