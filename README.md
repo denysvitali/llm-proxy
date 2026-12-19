@@ -1544,3 +1544,32 @@ golangci-lint run
 
 CI runs all of the above (see `.github/workflows/`); the lint job builds
 golangci-lint from source so it tracks the module's Go version.
+
+### Agent compatibility checks
+
+Run `scripts/e2e/agent_clients_e2e.sh --mock` with Go, Python 3, curl, jq,
+GNU timeout, Claude Code and Codex on PATH. The test starts a loopback proxy
+and Chat Completions backend in a temporary project. Claude Code reads a
+fixture. Codex requests a missing image to exercise tool error handling.
+Each CLI must replay the matching tool result and print the final streamed
+reply. Omitting `--mock` uses the live OpenCode free tier.
+
+The [agent compatibility workflow](.github/workflows/clients.yml) pins CLI
+versions for pull requests and pushes. Weekly and manual runs use the latest
+npm releases to detect changes. The Go suite also replays anonymized client
+transcripts across the translation matrix. These checks cover specific
+versions, tools and paths. Provider behavior and future CLI releases can vary.
+
+### Performance checks
+
+```bash
+go test -p 1 ./internal/server ./internal/stats -run '^$' -bench . -benchmem -benchtime=400ms -count=3
+```
+
+Compare medians on the same machine. The handler benchmarks use an in-process
+backend and include validation, dispatch, inspection and accounting. They
+cover a short chat, 512-message native requests and two recorded CLI requests
+translated to Chat Completions. Catalog routing looks up the last of 2,000
+models. Dashboard benchmarks use 32 models with one day of five-minute
+buckets, including a summary after a write. Network and model inference
+latency are outside these measurements.

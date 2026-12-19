@@ -4,6 +4,9 @@
 - Work only in the primary checkout on the default `main`/`master` branch. Never create branches or Git worktrees. Stop if switching would endanger existing changes.
 - Commit task changes with Conventional Commits and push to the configured remote before declaring completion. Exclude unrelated user changes; report failed pushes.
 
+For API changes, see README Development for transcript tests, proxy benchmarks
+and the local Codex and Claude Code tool replay check (`scripts/e2e/agent_clients_e2e.sh --mock`).
+
 # Dashboard development
 
 The dashboard is in `web/` (React, TypeScript, Mantine). Go embeds

@@ -35,7 +35,7 @@ Running locally:
 
 ## Architecture
 
-Request flow: auth middleware (`llx_` key against `internal/auth` JSON store) → handler (`internal/server/{anthropic,openai_chat,openai_responses}.go`) → model routing → wire resolution → `exchange()` with retry/fallback → response relayed verbatim (native) or translated. `request_pipeline.go` shares OpenAI envelope handling and per-route request preparation; Anthropic retains its own validation and inbound tool-error accounting.
+After authentication, `request_pipeline.go` validates and routes all three APIs. `internal/jsonscan` borrows immutable input bytes during validation, model rewriting and shape inspection. Messages counts tool errors only in the last turn.
 
 - **`internal/backend/`** — the `Backend` interface (`backend.go`): `Name/Models/Supports/Send`. Providers register via `init()` into a registry; **`all/all.go` blank-imports every backend package** — adding a backend means writing the package plus one line there, plus `backends[].type` docs in README. Optional `ModelWireOverrider` lets a backend decide wire support per model (used by `opencode-go`). Subscription-backed providers use shared account managers and `TokenSource` for session credentials; device/OAuth sign-in polling (interval, `slow_down`, deadline, cancel) runs through `devicelogin.Loop`, while endpoints, login and usage APIs remain provider-specific.
 - **`internal/translate/`** — pure, testable conversion functions between the three wire formats. No HTTP, no state; everything else calls these.
@@ -52,7 +52,8 @@ Tests are table-driven with `httptest` fake upstreams — the translation matrix
 ## CI (`.github/workflows/`)
 
 - `test.yml`: gofmt + `go vet` + `go test -race`; dashboard build, lint, data-flow tests, and committed-asset consistency.
-- `lint.yml`: golangci-lint per `.golangci.yml` (standard linters + strict `dupl` at 50 tokens incl. tests, `gocognit` ≤ 40 and `nestif` < 8 for non-test code; extract helpers, table-drive, or dispatch per event instead of copy-paste or giant switches), installed from source — release binaries lag the module's Go version.
+- `lint.yml`: golangci-lint per `.golangci.yml` (standard linters + strict `dupl` at 48 tokens incl. tests, `gocognit` ≤ 40 and `nestif` < 8 for non-test code; extract helpers, table-drive, or dispatch per event instead of copy-paste or giant switches), installed from source — release binaries lag the module's Go version.
+- `clients.yml` runs `scripts/e2e/agent_clients_e2e.sh --mock` with pinned CLIs on PRs and pushes, latest weekly and on demand.
 - `e2e.yml`: builds the proxy, points real Claude Code and Codex at it, runs against live Venice/OpenRouter/OpenCode when secrets exist; skips gracefully otherwise. The running server reloads the key store every two seconds.
 - `container.yml`: distroless image → `ghcr.io/denysvitali/llm-proxy`.
 

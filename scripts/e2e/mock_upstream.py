@@ -36,6 +36,7 @@ parser.add_argument("--retry-after", type=float, default=0, metavar="SECONDS")
 parser.add_argument("--cut-stream-after", type=int, default=0, metavar="N")
 parser.add_argument("--slow-ttft", type=int, default=0, metavar="MS")
 parser.add_argument("--error-200", action="store_true")
+parser.add_argument("--agent-project", help="exercise CLI tool replay in a temporary project")
 ARGS = parser.parse_args()
 PORT = ARGS.port
 
@@ -49,6 +50,38 @@ def should_fail_connect():
     global _attempts
     _attempts += 1
     return _attempts <= ARGS.fail_first
+
+
+def agent_delta(req):
+    """Require a tool round trip before returning the success marker."""
+    names = {t["function"]["name"] for t in req.get("tools", [])}
+    if "Read" in names:
+        name, args = "Read", {"file_path": ARGS.agent_project + "/marker.txt"}
+        marker = "CLAUDE_FIXTURE"
+    elif "view_image" in names:
+        # A missing image produces a tool error without invoking a shell.
+        name, args = "view_image", {"path": ARGS.agent_project + "/missing.png"}
+        marker = "missing.png"
+    else:
+        raise ValueError("expected Read or view_image in translated tools")
+
+    messages = req["messages"]
+    if not any(m["role"] == "user" and "PROXY_TEST" in str(m.get("content")) for m in messages):
+        raise ValueError("user prompt missing from translated request")
+    call_id = "call_proxy_test"
+    # Messages normalizes IDs to toolu_*. The replayed pair must agree.
+    calls = {call["id"] for m in messages for call in m.get("tool_calls", [])
+             if call["function"]["name"] == name}
+    for msg in messages:
+        if msg["role"] == "tool" and msg.get("tool_call_id") in calls:
+            if marker not in str(msg.get("content")):
+                raise ValueError(f"unexpected result from {name}")
+            return {"content": "E2E_OK"}, "stop"
+    if any(m.get("tool_calls") for m in messages):
+        raise ValueError("tool result missing or call ID changed")
+    call = {"index": 0, "id": call_id, "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)}}
+    return {"tool_calls": [call]}, "tool_calls"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -96,6 +129,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         req = self._body()
         stream = bool(req.get("stream"))
+        if ARGS.agent_project and (not stream or req.get("model") != "stealth-mock"):
+            self.send_error(400, "expected streaming request for stealth-mock")
+            return
         self._maybe_slow()
 
         if should_fail_connect():
@@ -144,16 +180,24 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            delta, finish = {"content": "E2E_OK"}, "stop"
+            if ARGS.agent_project:
+                try:
+                    delta, finish = agent_delta(req)
+                except ValueError as err:
+                    print(err, file=sys.stderr)
+                    self.send_error(400, str(err))
+                    return
             chunks = [
                 {"id": "chatcmpl-mock", "object": "chat.completion.chunk",
                  "created": 1700000000, "model": model,
                  "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]},
                 {"id": "chatcmpl-mock", "object": "chat.completion.chunk",
                  "created": 1700000000, "model": model,
-                 "choices": [{"index": 0, "delta": {"content": "E2E_OK"}, "finish_reason": None}]},
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
                 {"id": "chatcmpl-mock", "object": "chat.completion.chunk",
                  "created": 1700000000, "model": model,
-                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                 "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
                  "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}},
             ]
             self.send_response(200)
