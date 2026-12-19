@@ -59,66 +59,24 @@ func TestRewriteModelUnicodeNewValue(t *testing.T) {
 	}
 }
 
-func TestRewriteModelInvalidJSON(t *testing.T) {
-	for _, in := range []string{`{"model":"sonnet"`, `not json`, `{`, ``, `   `} {
-		_, err := rewriteModel([]byte(in), "opus")
-		if err == nil {
+func TestRewriteModelInvalidBody(t *testing.T) {
+	for _, in := range []string{
+		`{"model":"sonnet"`, `not json`, `{`, ``, `   `,
+		`[]`, `"string"`, `123`, `null`, `true`, `{}`, `{"temperature":0.7}`,
+		`{"model_name":"sonnet","x":1}`, `{"nested":{"model":"inner"},"x":1}`,
+		`{"model":null}`, `{"model":123}`, `{"model":true}`, `{"model":{"a":1}}`, `{"model":["x"]}`,
+	} {
+		if _, err := rewriteModel([]byte(in), "opus"); err == nil {
 			t.Errorf("rewriteModel(%q) succeeded, want error", in)
 		}
 	}
 }
 
-func TestRewriteModelMissingModelKey(t *testing.T) {
-	_, err := rewriteModel([]byte(`{"temperature":0.7}`), "opus")
-	if err == nil {
-		t.Error("rewriteModel() succeeded without a model key, want error")
-	}
-}
-
-func TestRewriteModelNonObject(t *testing.T) {
-	for _, in := range [][]byte{[]byte(`[]`), []byte(`"string"`), []byte(`123`), []byte(`null`), []byte(`true`)} {
-		_, err := rewriteModel(in, "opus")
-		if err == nil {
-			t.Errorf("rewriteModel(%q) succeeded, want error", in)
-		}
-	}
-}
-
-func TestRewriteModelDoesNotMatchModelNameKey(t *testing.T) {
-	_, err := rewriteModel([]byte(`{"model_name":"sonnet","x":1}`), "opus")
-	if err == nil {
-		t.Error("rewriteModel() matched model_name, want error")
-	}
-}
-
-func TestRewriteModelNestedModelKeyUntouched(t *testing.T) {
-	_, err := rewriteModel([]byte(`{"nested":{"model":"inner"},"x":1}`), "opus")
-	if err == nil {
-		t.Error("rewriteModel() matched a nested model key, want error")
-	}
-}
-
-func TestRewriteModelEmptyObject(t *testing.T) {
-	_, err := rewriteModel([]byte(`{}`), "opus")
-	if err == nil {
-		t.Error("rewriteModel({}) succeeded, want error")
-	}
-}
-
-func TestRewriteModelModelValueNotString(t *testing.T) {
-	for _, in := range []string{`{"model":null}`, `{"model":123}`, `{"model":true}`, `{"model":{"a":1}}`, `{"model":["x"]}`} {
-		_, err := rewriteModel([]byte(in), "opus")
-		if err == nil {
-			t.Errorf("rewriteModel(%s) succeeded with non-string model value, want error", in)
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
-// hasModel
+// indexModels
 // ---------------------------------------------------------------------------
 
-func TestHasModel(t *testing.T) {
+func TestIndexModels(t *testing.T) {
 	tests := []struct {
 		models []string
 		want   string
@@ -141,8 +99,8 @@ func TestHasModel(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := hasModel(tt.models, tt.want); got != tt.ok {
-				t.Errorf("hasModel(%q, %q) = %v, want %v", tt.models, tt.want, got, tt.ok)
+			if _, got := indexModels(tt.models)[tt.want]; got != tt.ok {
+				t.Errorf("indexModels(%q, %q) = %v, want %v", tt.models, tt.want, got, tt.ok)
 			}
 		})
 	}

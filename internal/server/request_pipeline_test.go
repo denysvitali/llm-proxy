@@ -163,7 +163,11 @@ func TestRequestPipelineAnthropicTranslationValidation(t *testing.T) {
 // passthrough: Anthropic-compatible providers reject the block types.
 func TestRequestPipelineNativeFlattensMCPBlocks(t *testing.T) {
 	body := []byte(`{"model":"client","messages":[{"role":"assistant","content":[{"type":"text","text":"hi"},{"type":"mcp_tool_use","id":"m1","name":"search","server_name":"docs","input":{"q":"x"}},{"type":"mcp_tool_result","tool_use_id":"m1","is_error":false,"content":[{"type":"text","text":"found"}]}]}]}`)
-	env := &translateEnv{kind: backend.KindAnthropic, body: body}
+	envelope, err := decodeEnvelope(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := &translateEnv{kind: backend.KindAnthropic, body: body, modelSpan: envelope.modelSpan}
 	got, err := prepareRouteRequest(route{backend: &fakeBackend{name: "b"}, model: "up"}, resolvedWire{native: true}, env)
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 
 type cachedCatalog struct {
 	models    []string
+	index     map[string]struct{}
 	expires   time.Time
 	fetchedAt time.Time
 	lastWarn  time.Time
@@ -117,10 +118,10 @@ func (s catalogRefreshState) String() string {
 // Closing done publishes the result. A canceled initiator leaves the attempt
 // abandoned so healthy waiters can refresh using their own contexts.
 type catalogRefresh struct {
-	done   chan struct{}
-	models []string
-	err    error
-	state  catalogRefreshState
+	done  chan struct{}
+	entry cachedCatalog
+	err   error
+	state catalogRefreshState
 }
 
 func newCatalogRefresh() *catalogRefresh {
@@ -128,11 +129,11 @@ func newCatalogRefresh() *catalogRefresh {
 }
 
 // publish records the leader's result. A canceled leader abandons the attempt.
-func (r *catalogRefresh) publish(models []string, err error, canceled bool) {
+func (r *catalogRefresh) publish(entry cachedCatalog, err error, canceled bool) {
 	if r.state != catalogRefreshRunning {
 		return
 	}
-	r.models, r.err = models, err
+	r.entry, r.err = entry, err
 	if canceled {
 		r.state = catalogRefreshAbandoned
 	} else {
@@ -212,10 +213,17 @@ func (s *Server) backendCatalog(ctx context.Context, b backend.Backend) ([]strin
 // /models endpoint for a catalog they already have. Cold and over-age entries
 // refresh synchronously, owned by the calling request.
 func (c *catalogCache) get(ctx context.Context, b backend.Backend, log logrus.FieldLogger) ([]string, error) {
+	entry, err := c.lookup(ctx, b, log)
+	return entry.models, err
+}
+
+// lookup publishes the original list and its routing index together. Readers
+// holding a stale list always see the aliases from that same generation.
+func (c *catalogCache) lookup(ctx context.Context, b backend.Backend, log logrus.FieldLogger) (cachedCatalog, error) {
 	name := b.Name()
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return cachedCatalog{}, err
 		}
 		c.mu.Lock()
 		if c.entries == nil {
@@ -233,10 +241,10 @@ func (c *catalogCache) get(ctx context.Context, b backend.Backend, log logrus.Fi
 		switch classifyCatalog(cached, ok, failed, held, time.Now()) {
 		case catalogFresh:
 			c.mu.Unlock()
-			return cached.models, nil
+			return cached, nil
 		case catalogFailedHeld:
 			c.mu.Unlock()
-			return nil, failed.err
+			return cachedCatalog{}, failed.err
 		case catalogStaleServable:
 			if running == nil {
 				running = newCatalogRefresh()
@@ -244,22 +252,22 @@ func (c *catalogCache) get(ctx context.Context, b backend.Backend, log logrus.Fi
 				go c.refreshInBackground(ctx, b, log, running, cached)
 			}
 			c.mu.Unlock()
-			return cached.models, nil
+			return cached, nil
 		}
 		if running != nil {
 			c.mu.Unlock()
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return cachedCatalog{}, ctx.Err()
 			case <-running.done:
 			}
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return cachedCatalog{}, err
 			}
 			if running.shouldRetry() {
 				continue
 			}
-			return running.models, running.err
+			return running.entry, running.err
 		}
 		running = newCatalogRefresh()
 		c.refresh[name] = running
@@ -290,7 +298,7 @@ func (c *catalogCache) refreshInBackground(ctx context.Context, b backend.Backen
 
 // runRefresh performs one claimed refresh attempt, publishes its result to
 // waiters, and holds a failure when there is no entry to fall back on.
-func (c *catalogCache) runRefresh(ctx context.Context, b backend.Backend, log logrus.FieldLogger, running *catalogRefresh, cached cachedCatalog, hasCached bool) ([]string, error) {
+func (c *catalogCache) runRefresh(ctx context.Context, b backend.Backend, log logrus.FieldLogger, running *catalogRefresh, cached cachedCatalog, hasCached bool) (cachedCatalog, error) {
 	name := b.Name()
 	// Also release waiters if provider code panics. The panic continues to
 	// the caller; the attempt is abandoned unless a result was published.
@@ -300,8 +308,8 @@ func (c *catalogCache) runRefresh(ctx context.Context, b backend.Backend, log lo
 		running.finish()
 		c.mu.Unlock()
 	}()
-	models, err := c.fetch(ctx, b, log, cached, hasCached)
-	running.publish(models, err, ctx.Err() != nil)
+	entry, err := c.fetch(ctx, b, log, cached, hasCached)
+	running.publish(entry, err, ctx.Err() != nil)
 	if running.err != nil && !running.shouldRetry() && !hasCached {
 		c.mu.Lock()
 		if c.failures == nil {
@@ -310,7 +318,7 @@ func (c *catalogCache) runRefresh(ctx context.Context, b backend.Backend, log lo
 		c.failures[name] = catalogFailure{err: running.err, until: time.Now().Add(catalogFailureTTL)}
 		c.mu.Unlock()
 	}
-	return running.models, running.err
+	return running.entry, running.err
 }
 
 // catalogsFor looks up several backends' catalogs concurrently, preserving
@@ -343,28 +351,26 @@ func (l catalogLookup) sorted() ([]string, error) {
 	return out, nil
 }
 
-func (c *catalogCache) fetch(ctx context.Context, b backend.Backend, log logrus.FieldLogger, cached cachedCatalog, hasCached bool) ([]string, error) {
+func (c *catalogCache) fetch(ctx context.Context, b backend.Backend, log logrus.FieldLogger, cached cachedCatalog, hasCached bool) (cachedCatalog, error) {
 	models, err := b.Models(ctx)
 	if contextErr := ctx.Err(); contextErr != nil {
-		return nil, contextErr
+		return cachedCatalog{}, contextErr
 	}
 	now := time.Now()
 	if err != nil {
 		if hasCached && c.serveStale(b.Name(), log, cached, now) {
-			return cached.models, nil
+			return cached, nil
 		}
-		return nil, err
+		return cachedCatalog{}, err
 	}
 
+	entry := cachedCatalog{models: models, index: indexModels(models), fetchedAt: now}
 	c.mu.Lock()
+	entry.expires = now.Add(catalogJitter(c.ttl))
 	delete(c.failures, b.Name())
-	c.entries[b.Name()] = cachedCatalog{
-		models:    models,
-		expires:   now.Add(catalogJitter(c.ttl)),
-		fetchedAt: now,
-	}
+	c.entries[b.Name()] = entry
 	c.mu.Unlock()
-	return models, nil
+	return entry, nil
 }
 
 // serveStale decides whether a cached catalog may answer for a failing

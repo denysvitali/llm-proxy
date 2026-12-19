@@ -229,16 +229,21 @@ var codexModelFields = []string{
 	"use_responses_lite", "visibility", "web_search_tool_type",
 }
 
-func TestHandleModelsCodexEnvelope(t *testing.T) {
-	s := newTestServer(t,
+func codexCatalogServer(t *testing.T, venice, opencode string) *Server {
+	t.Helper()
+	return newTestServer(t,
 		[]backend.Backend{
-			&fakeBackend{name: "venice", models: []string{"zephyr"}},
-			&fakeBackend{name: "opencode", models: []string{"alpha"}},
+			&fakeBackend{name: "venice", models: []string{venice}},
+			&fakeBackend{name: "opencode", models: []string{opencode}},
 		},
 		config.BackendConfig{Type: "venice"},
 		config.BackendConfig{Type: "opencode"},
 	)
 
+}
+
+func TestHandleModelsCodexEnvelope(t *testing.T) {
+	s := codexCatalogServer(t, "zephyr", "alpha")
 	rec, resp := getCodexModels(t, s, "/v1/models")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
@@ -287,15 +292,7 @@ func TestHandleModelsCodexEnvelope(t *testing.T) {
 }
 
 func TestHandleModelsCodexBackendFilter(t *testing.T) {
-	s := newTestServer(t,
-		[]backend.Backend{
-			&fakeBackend{name: "venice", models: []string{"venice-only"}},
-			&fakeBackend{name: "opencode", models: []string{"oc-a"}},
-		},
-		config.BackendConfig{Type: "venice"},
-		config.BackendConfig{Type: "opencode"},
-	)
-
+	s := codexCatalogServer(t, "venice-only", "oc-a")
 	rec, resp := getCodexModels(t, s, "/v1/models?backend=opencode")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())

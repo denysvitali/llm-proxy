@@ -120,16 +120,15 @@ type openAIToolCall struct {
 
 // ParseRequest decodes an Anthropic Messages request body.
 func ParseRequest(body []byte) (*Request, error) {
-	if err := validateGenerationControls(body, "anthropic"); err != nil {
+	fields, err := validatedFields(body, "anthropic")
+	if err != nil {
 		return nil, err
 	}
 	var request Request
 	if err := json.Unmarshal(body, &request); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(body, &request.fields); err != nil {
-		return nil, err
-	}
+	request.fields = fields
 	return &request, nil
 }
 

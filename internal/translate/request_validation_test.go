@@ -30,7 +30,7 @@ func TestGenerationControlsBoundaries(t *testing.T) {
 		{`[]`, "anthropic", false},
 		{`{}`, "unknown", false},
 	} {
-		err := validateGenerationControls([]byte(tc.body), tc.dialect)
+		_, err := validatedFields([]byte(tc.body), tc.dialect)
 		if (err == nil) != tc.valid {
 			t.Errorf("validate(%s, %s) = %v; valid = %t", tc.body, tc.dialect, err, tc.valid)
 		}

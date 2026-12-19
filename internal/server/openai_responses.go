@@ -12,5 +12,5 @@ import (
 // Messages otherwise — and exchange relays the response back in Responses
 // shape either way.
 func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
-	s.handleOpenAIRequest(w, r, backend.KindOpenAIResponses, openAIResponsesDialect())
+	s.handleInference(w, r, backend.KindOpenAIResponses, openAIResponsesDialect())
 }

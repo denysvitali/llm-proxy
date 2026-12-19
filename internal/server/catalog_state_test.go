@@ -61,7 +61,7 @@ func TestCatalogRefreshTransitions(t *testing.T) {
 				t.Fatalf("new refresh state = %v", r.state)
 			}
 			if tc.publish {
-				r.publish([]string{"m"}, failed, tc.canceled)
+				r.publish(cachedCatalog{models: []string{"m"}}, failed, tc.canceled)
 			}
 			r.finish()
 			select {
@@ -76,7 +76,7 @@ func TestCatalogRefreshTransitions(t *testing.T) {
 				t.Fatalf("shouldRetry = %v in %v", r.shouldRetry(), r.state)
 			}
 			// A second publish after the terminal state is ignored.
-			r.publish(nil, nil, false)
+			r.publish(cachedCatalog{}, nil, false)
 			if r.state != tc.want {
 				t.Fatalf("publish after %v moved state to %v", tc.want, r.state)
 			}

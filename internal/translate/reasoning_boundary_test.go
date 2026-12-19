@@ -9,20 +9,18 @@ import (
 )
 
 func TestUnsignedThinkingStreamBoundary(t *testing.T) {
+	type streamWriter interface {
+		Consume(io.Reader) error
+		Fail(string)
+	}
 	for _, tc := range []struct {
-		name      string
-		newWriter func(io.Writer) interface {
-			Consume(io.Reader) error
-			Fail(string)
-		}
+		name            string
+		newWriter       func(io.Writer) streamWriter
 		text, reasoning string
 	}{
 		{
 			name: "chat",
-			newWriter: func(w io.Writer) interface {
-				Consume(io.Reader) error
-				Fail(string)
-			} {
+			newWriter: func(w io.Writer) streamWriter {
 				return NewStreamWriter(w, nil, "m", true)
 			},
 			text:      `{"id":"reply","choices":[{"delta":{"content":"answer"}}]}`,
@@ -30,10 +28,7 @@ func TestUnsignedThinkingStreamBoundary(t *testing.T) {
 		},
 		{
 			name: "responses",
-			newWriter: func(w io.Writer) interface {
-				Consume(io.Reader) error
-				Fail(string)
-			} {
+			newWriter: func(w io.Writer) streamWriter {
 				return NewResponsesStreamWriter(w, nil, "m", true)
 			},
 			text:      `{"type":"response.output_text.delta","output_index":0,"delta":"answer"}`,

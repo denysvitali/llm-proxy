@@ -37,9 +37,6 @@ type anthropicRequest struct {
 // assistant tool_calls become tool_use blocks, and "tool" messages become
 // tool_result blocks grouped into one user turn.
 func ChatToAnthropic(body []byte, model string) ([]byte, error) {
-	if err := validateGenerationControls(body, "openai-chat"); err != nil {
-		return nil, err
-	}
 	controls, err := translatedOpenAIControls(body, "openai-chat", "anthropic")
 	if err != nil {
 		return nil, err

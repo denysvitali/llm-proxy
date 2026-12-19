@@ -5,10 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sirupsen/logrus"
-
 	"github.com/denysvitali/llm-proxy/internal/backend"
-	"github.com/denysvitali/llm-proxy/internal/translate"
 )
 
 // handleMessages serves POST /v1/messages (Anthropic Messages API). Requests
@@ -16,51 +13,7 @@ import (
 // they are translated to the best wire format the backend supports and the
 // response is translated back so clients always see pure Anthropic.
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
-	body, ok := s.readBody(w, r)
-	if !ok {
-		return
-	}
-
-	envelope, err := decodeOpenAIEnvelope(body)
-	if err != nil {
-		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
-		return
-	}
-
-	if err := translate.ValidateGenerationControls(body, string(backend.KindAnthropic)); err != nil {
-		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
-		return
-	}
-
-	if err := translate.ValidateMessageInput(body, string(backend.KindAnthropic)); err != nil {
-		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
-		return
-	}
-
-	chain, ok := s.resolveChain(r.Context(), envelope.Model)
-	if !ok {
-		writeAnthropicError(w, http.StatusNotFound, "not_found_error",
-			fmt.Sprintf("model %q has no available backend", envelope.Model))
-		return
-	}
-
-	// Errored tool results arrive one turn after the call they answer;
-	// counting them here is what makes the tool-call error rate meaningful.
-	s.recordInboundToolErrors(body, chain[0].backend.Name(), chain[0].model)
-
-	log := s.log.WithFields(logrus.Fields{
-		"request_id": RequestID(r.Context()),
-		"model":      envelope.Model,
-		"backend":    chain[0].backend.Name(),
-	})
-
-	env := translateEnv{
-		kind:        backend.KindAnthropic,
-		body:        body,
-		clientModel: envelope.Model,
-		streaming:   envelope.Stream,
-	}
-	s.exchangeChain(w, r, log, chain, anthropicDialect(), env)
+	s.handleInference(w, r, backend.KindAnthropic, anthropicDialect())
 }
 
 // relayAnthropicUpstreamError forwards a non-2xx native upstream response to
@@ -96,52 +49,22 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int{"input_tokens": tokens})
 }
 
-// recordInboundToolErrors attributes errored tool results carried by an
-// inbound request body to the resolved backend/model. This is what makes the
-// tool-call error rate meaningful: the error surfaces one turn after the
-// tool call itself. Only blocks in the LAST message are counted: agent loops
-// replay the full history each turn, so earlier messages are re-sends whose
-// errors were already counted on the turn they first appeared. Counting the
-// whole body would multiply one real error by the number of subsequent turns
-// (3 errors replayed over 10 turns → a "3000%" error rate).
-func (s *Server) recordInboundToolErrors(body []byte, backendName, model string) {
-	if n := countErroredToolResults(body, true); n > 0 {
-		s.stats.RecordToolErrors(backendName, model, int64(n))
-	}
-}
-
-// countErroredToolResults counts Anthropic tool_result blocks flagged
-// is_error in an inbound request body. Only Anthropic-shaped requests carry
-// an explicit error flag; OpenAI tool results are plain content. With
-// lastMessageOnly, only the final message is scanned — inbound agent-loop
-// requests replay prior turns, so scanning everything would recount errors
-// that already surfaced.
-func countErroredToolResults(body []byte, lastMessageOnly bool) int {
-	var probe struct {
-		Messages []struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
-	}
-	if json.Unmarshal(body, &probe) != nil {
-		return 0
-	}
-	messages := probe.Messages
-	if lastMessageOnly && len(messages) > 0 {
-		messages = messages[len(messages)-1:]
-	}
-	n := 0
-	for _, msg := range messages {
-		var blocks []struct {
+// countErroredToolResults reads only the latest turn, so replaying an
+// earlier tool failure cannot charge it twice.
+func countErroredToolResults(message []byte) int {
+	var msg struct {
+		Content []struct {
 			Type    string `json:"type"`
 			IsError bool   `json:"is_error"`
-		}
-		if json.Unmarshal(msg.Content, &blocks) != nil {
-			continue // string content carries no tool results
-		}
-		for _, b := range blocks {
-			if b.Type == "tool_result" && b.IsError {
-				n++
-			}
+		} `json:"content"`
+	}
+	if json.Unmarshal(message, &msg) != nil {
+		return 0
+	}
+	n := 0
+	for _, block := range msg.Content {
+		if block.Type == "tool_result" && block.IsError {
+			n++
 		}
 	}
 	return n

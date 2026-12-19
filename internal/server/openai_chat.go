@@ -78,5 +78,5 @@ func relayOpenAIUpstreamError(w http.ResponseWriter, resp *backend.Response) {
 // when the backend speaks chat, translated otherwise — and exchange relays
 // the response back in chat-completions shape either way.
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
-	s.handleOpenAIRequest(w, r, backend.KindOpenAIChat, openAIDialect())
+	s.handleInference(w, r, backend.KindOpenAIChat, openAIDialect())
 }

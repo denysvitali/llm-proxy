@@ -30,16 +30,29 @@ func TestSSEDataPayloads(t *testing.T) {
 	}
 }
 
+func countLastErrors(t *testing.T, body string) int {
+	t.Helper()
+	env, err := decodeEnvelope([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := lastMessage(env.messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return countErroredToolResults(last)
+}
+
 func TestCountErroredToolResults(t *testing.T) {
 	body := `{"model":"m","messages":[
 		{"role":"user","content":"hi"},
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true},
 			{"type":"tool_result","tool_use_id":"t2"},
 			{"type":"text","text":"also saw an error"}]}]}`
-	if n := countErroredToolResults([]byte(body), false); n != 1 {
+	if n := countLastErrors(t, body); n != 1 {
 		t.Fatalf("n = %d, want 1", n)
 	}
-	if n := countErroredToolResults([]byte(`{"messages":[{"role":"user","content":"plain"}]}`), false); n != 0 {
+	if n := countLastErrors(t, `{"model":"m","messages":[{"role":"user","content":"plain"}]}`); n != 0 {
 		t.Fatalf("string content counted: %d", n)
 	}
 }
@@ -53,11 +66,8 @@ func TestCountErroredToolResultsLastMessageOnly(t *testing.T) {
 		{"role":"assistant","content":[{"type":"text","text":"retrying"}]},
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true},
 			{"type":"tool_result","tool_use_id":"t2","is_error":true}]}]}`
-	if n := countErroredToolResults([]byte(body), true); n != 2 {
+	if n := countLastErrors(t, body); n != 2 {
 		t.Fatalf("n = %d, want 2 (last message only)", n)
-	}
-	if n := countErroredToolResults([]byte(body), false); n != 3 {
-		t.Fatalf("n = %d, want 3 (all messages)", n)
 	}
 }
 
@@ -97,13 +107,7 @@ func TestStatsEndToEndAnthropicNative(t *testing.T) {
 	// slowNext makes exactly one later response body stream slowly so the
 	// throughput observation clears the recorder's minimum window.
 	wrapped := &slowOnceBackend{inner: fb}
-	cfg := &config.Config{
-		Backends:     []config.BackendConfig{{Type: "fake", APIKey: "k"}},
-		Routes:       map[string]config.ModelRoute{"m1": {Backend: "fake", Model: "upstream-m1"}},
-		DefaultRoute: config.ModelRoute{Backend: "fake"},
-	}
-	s := New(cfg, msgQuietLogger(), nil, []backend.Backend{wrapped})
-
+	s := newMsgServerWith(t, wrapped)
 	rec := postMsg(t, s, "/v1/messages", `{"model":"m1","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())

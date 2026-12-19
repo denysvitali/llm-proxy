@@ -67,37 +67,39 @@ func (s *Server) resolveWithFallbacks(ctx context.Context, model string) (route,
 		}
 	}
 	if r, ok := s.cfg.Routes[model]; ok {
-		if b, known := s.byName[r.Backend]; known && s.enabled(r.Backend) {
-			upstream := r.Model
-			if upstream == "" {
-				upstream = model
-			}
-			return route{backend: b, model: upstream}, r.Fallbacks, true
+		if rt, ok := s.configuredRoute(r, model); ok {
+			return rt, r.Fallbacks, true
 		}
 	}
 	for _, b := range s.backends {
 		if !s.enabled(b.Name()) {
 			continue
 		}
-		models, err := s.catalog(ctx, b)
+		entry, err := s.catalogs.lookup(ctx, b, s.log)
 		if err != nil {
 			s.logCatalogFailure(ctx, b.Name(), err)
 			continue
 		}
-		if hasModel(models, model) {
+		if _, found := entry.index[model]; found {
 			return route{backend: b, model: model}, nil, true
 		}
 	}
-	if d := s.cfg.DefaultRoute; d.Backend != "" {
-		if b, known := s.byName[d.Backend]; known && s.enabled(d.Backend) {
-			upstream := d.Model
-			if upstream == "" {
-				upstream = model
-			}
-			return route{backend: b, model: upstream}, d.Fallbacks, true
-		}
+	d := s.cfg.DefaultRoute
+	if rt, ok := s.configuredRoute(d, model); ok {
+		return rt, d.Fallbacks, true
 	}
 	return route{}, nil, false
+}
+
+func (s *Server) configuredRoute(r config.ModelRoute, model string) (route, bool) {
+	b, known := s.byName[r.Backend]
+	if !known || !s.enabled(r.Backend) {
+		return route{}, false
+	}
+	if r.Model != "" {
+		model = r.Model
+	}
+	return route{backend: b, model: model}, true
 }
 
 // maxRouteChain bounds how many backends one request may visit: the primary
@@ -188,20 +190,16 @@ func (s *Server) enabled(name string) bool {
 	return bc.IsEnabled()
 }
 
-// hasModel reports whether the list contains an exact match, ignoring a
-// trailing -YYYYMMDD date suffix on catalog entries (Anthropic-style dated
-// snapshots: a dash followed by exactly eight ASCII digits forming a valid
-// calendar date).
-func hasModel(models []string, want string) bool {
+// indexModels also accepts the undated alias of a valid YYYYMMDD snapshot.
+func indexModels(models []string) map[string]struct{} {
+	index := make(map[string]struct{}, len(models))
 	for _, m := range models {
-		if m == want {
-			return true
-		}
-		if len(m) > 9 && m[len(m)-9] == '-' && m[:len(m)-9] == want && isDatedSnapshotSuffix(m[len(m)-8:]) {
-			return true
+		index[m] = struct{}{}
+		if len(m) > 9 && m[len(m)-9] == '-' && isDatedSnapshotSuffix(m[len(m)-8:]) {
+			index[m[:len(m)-9]] = struct{}{}
 		}
 	}
-	return false
+	return index
 }
 
 // isDatedSnapshotSuffix reports whether s is exactly eight ASCII digits that

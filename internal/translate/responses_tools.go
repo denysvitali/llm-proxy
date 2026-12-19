@@ -24,8 +24,12 @@ func responsesTools(body []byte) ([]responsesFunctionTool, map[string]responseNa
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, nil, err
 	}
+	return collectResponsesTools(envelope.Tools)
+}
+
+func collectResponsesTools(tools []json.RawMessage) ([]responsesFunctionTool, map[string]responseNamespaceTool, error) {
 	collector := responsesToolCollector{seen: make(map[[2]string]bool), preferred: make(map[string]int)}
-	for _, raw := range envelope.Tools {
+	for _, raw := range tools {
 		if err := collector.addTopLevel(raw); err != nil {
 			return nil, nil, err
 		}
@@ -47,21 +51,23 @@ type responsesToolCollector struct {
 // addTopLevel records one entry of the request's tools array, expanding a
 // namespace into its nested function tools.
 func (c *responsesToolCollector) addTopLevel(raw json.RawMessage) error {
-	var header struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(raw, &header); err != nil {
+	var tool responsesFunctionTool
+	if err := json.Unmarshal(raw, &tool); err != nil {
 		return fmt.Errorf("decode tool: %w", err)
 	}
-	if header.Type != "namespace" {
-		return c.add(raw, "")
+	if tool.Type != "namespace" {
+		return c.add(tool, "")
 	}
 	name, tools, err := decodeResponsesNamespace(raw)
 	if err != nil {
 		return err
 	}
 	for _, raw := range tools {
-		if err := c.add(raw, name); err != nil {
+		var nested responsesFunctionTool
+		if err := json.Unmarshal(raw, &nested); err != nil {
+			return fmt.Errorf("unsupported function tool fields: %w", err)
+		}
+		if err := c.add(nested, name); err != nil {
 			return err
 		}
 	}
@@ -91,11 +97,7 @@ func decodeResponsesNamespace(raw json.RawMessage) (string, []json.RawMessage, e
 
 // add records one function tool. A tool with no function representation is
 // skipped: the exchange can proceed without it.
-func (c *responsesToolCollector) add(raw json.RawMessage, namespace string) error {
-	tool, err := decodeResponsesFunctionTool(raw)
-	if err != nil {
-		return err
-	}
+func (c *responsesToolCollector) add(tool responsesFunctionTool, namespace string) error {
 	if tool.Type != "function" || tool.Name == "" {
 		// Web search and other client-executed capabilities cannot be served
 		// from the target wire; dropping the tool beats failing the turn.
@@ -114,31 +116,6 @@ func (c *responsesToolCollector) add(raw json.RawMessage, namespace string) erro
 	c.identities = append(c.identities, responseNamespaceTool{Qualified: name, Namespace: namespace, Name: tool.Name})
 	c.tools = append(c.tools, tool)
 	return nil
-}
-
-// decodeResponsesFunctionTool decodes a function tool, tolerating client-side
-// extras (Codex's multi_agent tool carries a "tools" array): unknown fields
-// are stripped and the decode retried — the function surface is unchanged.
-func decodeResponsesFunctionTool(raw json.RawMessage) (responsesFunctionTool, error) {
-	var tool responsesFunctionTool
-	if err := decodeContentPart(raw, &tool); err == nil {
-		return tool, nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return tool, fmt.Errorf("unsupported function tool fields: %w", err)
-	}
-	for name := range fields {
-		switch name {
-		case "type", "name", "description", "parameters", "strict":
-		default:
-			delete(fields, name)
-		}
-	}
-	if err := decodeContentPart(mustMarshal(fields), &tool); err != nil {
-		return tool, fmt.Errorf("unsupported function tool fields: %w", err)
-	}
-	return tool, nil
 }
 
 // assignFlatNames gives every tool its wire name: the qualified name when it
@@ -189,6 +166,9 @@ func qualifyResponsesToolName(namespace, name string) string {
 }
 
 func responseNamespaceMap(body []byte) (map[string]responseNamespaceTool, error) {
+	if body == nil {
+		return nil, nil
+	}
 	_, identities, err := responsesTools(body)
 	return identities, err
 }

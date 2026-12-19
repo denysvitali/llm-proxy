@@ -18,28 +18,10 @@ import (
 // become user/assistant messages, function_call / function_call_output items
 // become tool_use / tool_result blocks.
 func ResponsesToAnthropic(body []byte, model string) ([]byte, error) {
-	if err := validateGenerationControls(body, "openai-responses"); err != nil {
-		return nil, err
-	}
-	controls, err := translatedOpenAIControls(body, "openai-responses", "anthropic")
+	req, err := parseResponsesTranslation(body, "anthropic")
 	if err != nil {
 		return nil, err
 	}
-	var req responsesRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, err
-	}
-	input, err := req.inputItems()
-	if err != nil {
-		return nil, fmt.Errorf("decode input: %w", err)
-	}
-	if len(input) == 0 {
-		return nil, fmt.Errorf("request contains no input items")
-	}
-	if err := validateResponsesHistory(input); err != nil {
-		return nil, err
-	}
-
 	converted := anthropicRequest{
 		Model:       model,
 		MaxTokens:   req.MaxOutputTokens,
@@ -54,16 +36,8 @@ func ResponsesToAnthropic(body []byte, model string) ([]byte, error) {
 	if req.Instructions != nil {
 		converted.System = *req.Instructions
 	}
-	tools, namespaces, err := responsesTools(body)
-	if err != nil {
-		return nil, fmt.Errorf("decode tools: %w", err)
-	}
-	choice, err := responsesWireToolChoice(req.ToolChoice, namespaces)
-	if err != nil {
-		return nil, err
-	}
 	conversationStarted := false
-	for i, item := range input {
+	for i, item := range req.items {
 		if item.Type == "message" && isPromptRole(item.Role) {
 			if conversationStarted {
 				msg, err := anthropicSystemMessage(item.Content, "input_text")
@@ -80,7 +54,7 @@ func ResponsesToAnthropic(body []byte, model string) ([]byte, error) {
 			continue
 		}
 		conversationStarted = true
-		msg, err := responsesItemToAnthropic(i, item, namespaces)
+		msg, err := responsesItemToAnthropic(i, item, req.namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -92,13 +66,13 @@ func ResponsesToAnthropic(body []byte, model string) ([]byte, error) {
 		return nil, fmt.Errorf("request contains no translatable input")
 	}
 
-	converted.Tools, err = responsesToolsToAnthropic(tools)
+	converted.Tools, err = responsesToolsToAnthropic(req.Tools)
 	if err != nil {
 		return nil, err
 	}
-	converted.ToolChoice = toolChoiceToAnthropicWithNamespaces(choice, nil)
+	converted.ToolChoice = toolChoiceToAnthropicWithNamespaces(req.ToolChoice, nil)
 
-	return marshalWithOpenAIControls(converted, controls)
+	return marshalWithOpenAIControls(converted, req.controls)
 }
 
 // responsesItemToAnthropic converts one non-prompt input item into the
@@ -197,7 +171,7 @@ func anthropicMessageFromItem(item responsesInputItem) (*AnthropicMessage, error
 // ResponsesFromAnthropic converts a non-streaming Anthropic Messages response
 // into an OpenAI Responses response object.
 func ResponsesFromAnthropic(body []byte, model string) ([]byte, error) {
-	return responsesFromAnthropic(body, model, nil, nil)
+	return ResponsesFromAnthropicForRequest(body, model, nil)
 }
 
 // ResponsesFromAnthropicForRequest restores namespace metadata for tool calls
@@ -207,10 +181,6 @@ func ResponsesFromAnthropicForRequest(body []byte, model string, requestBody []b
 	if err != nil {
 		return nil, fmt.Errorf("decode request tools: %w", err)
 	}
-	return responsesFromAnthropic(body, model, namespaces, requestBody)
-}
-
-func responsesFromAnthropic(body []byte, model string, namespaces map[string]responseNamespaceTool, requestBody []byte) ([]byte, error) {
 	var response anthropicResponseIn
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, err
@@ -328,24 +298,19 @@ type ResponsesStreamFromAnthropic struct {
 }
 
 func NewResponsesStreamFromAnthropic(writer io.Writer, flush func(), model string) *ResponsesStreamFromAnthropic {
-	return newResponsesStreamFromAnthropic(writer, flush, model, nil)
+	return NewResponsesStreamFromAnthropicForRequest(writer, flush, model, nil)
 }
 
 // NewResponsesStreamFromAnthropicForRequest restores namespace metadata for
 // tool calls when the client request used Codex's grouped-tool extension.
 func NewResponsesStreamFromAnthropicForRequest(writer io.Writer, flush func(), model string, requestBody []byte) *ResponsesStreamFromAnthropic {
 	namespaces, _ := responseNamespaceMap(requestBody)
-	stream := newResponsesStreamFromAnthropic(writer, flush, model, namespaces)
-	stream.stream.request = requestBody
-	return stream
-}
-
-func newResponsesStreamFromAnthropic(writer io.Writer, flush func(), model string, namespaces map[string]responseNamespaceTool) *ResponsesStreamFromAnthropic {
 	return &ResponsesStreamFromAnthropic{
 		stream: responsesItemStream{
-			writer: writer,
-			flush:  flush,
-			model:  model,
+			request: requestBody,
+			writer:  writer,
+			flush:   flush,
+			model:   model,
 		},
 		blocks:     map[int]*streamedResponseItem{},
 		namespaces: namespaces,

@@ -31,6 +31,47 @@ type responsesRequest struct {
 	TopP              *float64                `json:"top_p,omitempty"`
 }
 
+// Both translated Responses wires validate the same history and flatten
+// namespace tools before mapping the items into their target dialect.
+type responsesTranslation struct {
+	responsesRequest
+	items      []responsesInputItem
+	namespaces map[string]responseNamespaceTool
+	controls   map[string]json.RawMessage
+}
+
+func parseResponsesTranslation(body []byte, target string) (*responsesTranslation, error) {
+	controls, err := translatedOpenAIControls(body, "openai-responses", target)
+	if err != nil {
+		return nil, err
+	}
+	// Decode the raw tools with the envelope so namespace children survive.
+	var wire struct {
+		responsesRequest
+		RawTools []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		return nil, err
+	}
+	req := &responsesTranslation{responsesRequest: wire.responsesRequest, controls: controls}
+	req.items, err = req.inputItems()
+	if err != nil {
+		return nil, fmt.Errorf("decode input: %w", err)
+	}
+	if len(req.items) == 0 {
+		return nil, fmt.Errorf("request contains no input items")
+	}
+	if err := validateResponsesHistory(req.items); err != nil {
+		return nil, err
+	}
+	req.Tools, req.namespaces, err = collectResponsesTools(wire.RawTools)
+	if err != nil {
+		return nil, fmt.Errorf("decode tools: %w", err)
+	}
+	req.ToolChoice, err = responsesWireToolChoice(req.ToolChoice, req.namespaces)
+	return req, err
+}
+
 // inputItems decodes the request's input, which the Responses API allows as
 // either an array of typed items or the plain-string shorthand.
 func (r *responsesRequest) inputItems() ([]responsesInputItem, error) {
@@ -530,9 +571,6 @@ type chatToolCallIn struct {
 // tool_calls become function_call items, and "tool" messages become
 // function_call_output items.
 func ChatToResponses(body []byte, model string) ([]byte, error) {
-	if err := validateGenerationControls(body, "openai-chat"); err != nil {
-		return nil, err
-	}
 	controls, err := translatedOpenAIControls(body, "openai-chat", "openai-responses")
 	if err != nil {
 		return nil, err

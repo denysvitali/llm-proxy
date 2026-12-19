@@ -1,67 +1,60 @@
 package translate
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
+
+	"github.com/denysvitali/llm-proxy/internal/jsonscan"
 )
 
-// ValidateGenerationControls checks common numeric controls without changing
-// provider-specific fields or decoding conversation contents.
-func ValidateGenerationControls(body []byte, dialect string) error {
-	return validateGenerationControls(body, dialect)
+// validatedFields indexes the original wire values for translation and
+// checks generation controls in the same pass. Values borrow body.
+func validatedFields(body []byte, dialect string) (map[string]json.RawMessage, error) {
+	doc := jsonscan.Parse(body)
+	if doc.Kind() != '{' {
+		return nil, fmt.Errorf("request body must be a JSON object")
+	}
+	var controls GenerationControls
+	fields := make(map[string]json.RawMessage)
+	for key, value := range doc.Children() {
+		controls.Set(key, value.Bytes())
+		fields[key] = value.Bytes()
+	}
+	return fields, controls.Validate(dialect)
 }
 
-// ValidateMessageInput checks the required Messages/Chat history envelope.
-// Responses input is optional (for example with provider-owned continuation),
-// so native Responses requests retain upstream input validation.
-func ValidateMessageInput(body []byte, dialect string) error {
-	if dialect == "openai-responses" {
-		return nil
-	}
-	if dialect != "anthropic" && dialect != "openai-chat" {
-		return fmt.Errorf("unsupported request dialect %q", dialect)
-	}
-	var fields struct {
-		Messages []json.RawMessage `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return fmt.Errorf("messages must be a non-empty array")
-	}
-	if len(fields.Messages) == 0 {
-		return fmt.Errorf("request contains no messages")
-	}
-	for _, message := range fields.Messages {
-		message = bytes.TrimSpace(message)
-		if len(message) == 0 || message[0] != '{' {
-			return fmt.Errorf("each message must be an object")
-		}
-	}
-	return nil
+// GenerationControls holds raw numeric fields so explicit nulls and zero
+// values can be checked according to the inbound protocol.
+type GenerationControls struct {
+	MaxTokens           json.RawMessage `json:"max_tokens"`
+	MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
+	MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
+	Temperature         json.RawMessage `json:"temperature"`
+	TopP                json.RawMessage `json:"top_p"`
+	TopK                json.RawMessage `json:"top_k"`
 }
 
-// validateGenerationControls checks values before optional fields are decoded
-// into zero-valued Go fields. Null OpenAI controls mean the provider default.
-func validateGenerationControls(body []byte, dialect string) error {
+// Set collects one validated field, matching encoding/json's case folding.
+func (fields *GenerationControls) Set(key string, value []byte) {
+	switch {
+	case strings.EqualFold(key, "max_tokens"):
+		fields.MaxTokens = value
+	case strings.EqualFold(key, "max_completion_tokens"):
+		fields.MaxCompletionTokens = value
+	case strings.EqualFold(key, "max_output_tokens"):
+		fields.MaxOutputTokens = value
+	case strings.EqualFold(key, "temperature"):
+		fields.Temperature = value
+	case strings.EqualFold(key, "top_p"):
+		fields.TopP = value
+	case strings.EqualFold(key, "top_k"):
+		fields.TopK = value
+	}
+}
+
+func (fields GenerationControls) Validate(dialect string) error {
 	anthropic := dialect == "anthropic"
-	if !anthropic && dialect != "openai-chat" && dialect != "openai-responses" {
-		return fmt.Errorf("unsupported request dialect %q", dialect)
-	}
-	body = bytes.TrimSpace(body)
-	if len(body) == 0 || body[0] != '{' {
-		return fmt.Errorf("request body must be a JSON object")
-	}
-	var fields struct {
-		MaxTokens           json.RawMessage `json:"max_tokens"`
-		MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
-		MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
-		Temperature         json.RawMessage `json:"temperature"`
-		TopP                json.RawMessage `json:"top_p"`
-		TopK                json.RawMessage `json:"top_k"`
-	}
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return fmt.Errorf("request body must be a JSON object")
-	}
 	// Only standard controls for the inbound API belong to this validation.
 	// Other names may be provider-specific extensions on native routes.
 	switch dialect {
@@ -71,6 +64,8 @@ func validateGenerationControls(body []byte, dialect string) error {
 		fields.MaxOutputTokens, fields.TopK = nil, nil
 	case "openai-responses":
 		fields.MaxTokens, fields.MaxCompletionTokens, fields.TopK = nil, nil, nil
+	default:
+		return fmt.Errorf("unsupported request dialect %q", dialect)
 	}
 	for _, field := range []struct {
 		name string

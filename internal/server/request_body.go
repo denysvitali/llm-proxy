@@ -4,68 +4,91 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
+
+	"github.com/denysvitali/llm-proxy/internal/jsonscan"
+	"github.com/denysvitali/llm-proxy/internal/shape"
+	"github.com/denysvitali/llm-proxy/internal/translate"
 )
 
-// requestEnvelope validates the routing fields and records the model's byte
-// range. Nested values are skipped without allocating decoded history trees.
-func requestEnvelope(body []byte) (openAIEnvelope, int, int, error) {
-	var env openAIEnvelope
-	if !json.Valid(body) || len(bytes.TrimSpace(body)) == 0 || bytes.TrimSpace(body)[0] != '{' {
-		return env, 0, 0, fmt.Errorf("request body must be a JSON object")
-	}
-	start, end := 0, 0
-	seenStream := false
-	i := skipJSONSpace(body, 0) + 1
-	for {
-		i = skipJSONSpace(body, i)
-		if body[i] == '}' {
-			break
-		}
-		keyEnd := skipJSONString(body, i)
-		var key string
-		_ = json.Unmarshal(body[i:keyEnd], &key)
-		i = skipJSONSpace(body, keyEnd) + 1 // colon
-		i = skipJSONSpace(body, i)
-		valueEnd := skipJSONValue(body, i)
-		switch {
-		case strings.EqualFold(key, "model"):
-			if key != "model" || start != 0 {
-				return env, 0, 0, fmt.Errorf("model must appear once with exact lowercase spelling")
-			}
-			if body[i] != '"' || json.Unmarshal(body[i:valueEnd], &env.Model) != nil {
-				return env, 0, 0, fmt.Errorf("model must be a string")
-			}
-			start, end = i, valueEnd
-		case strings.EqualFold(key, "stream"):
-			if key != "stream" || seenStream {
-				return env, 0, 0, fmt.Errorf("stream must appear once with exact lowercase spelling")
-			}
-			if !bytes.Equal(body[i:valueEnd], []byte("true")) && !bytes.Equal(body[i:valueEnd], []byte("false")) {
-				return env, 0, 0, fmt.Errorf("stream must be a boolean")
-			}
-			env.Stream = body[i] == 't'
-			seenStream = true
-		}
-		i = skipJSONSpace(body, valueEnd)
-		if body[i] == '}' {
-			break
-		}
-		i++ // comma
-	}
-	if strings.TrimSpace(env.Model) == "" {
-		return env, 0, 0, fmt.Errorf("model is required")
-	}
-	return env, start, end, nil
+type requestEnvelope struct {
+	Model               string
+	Stream              bool
+	modelSpan, messages jsonscan.Value
+	shape               *shape.Node
+	controls            translate.GenerationControls
 }
 
-// rewriteModel preserves every byte outside the validated top-level model.
-func rewriteModel(body []byte, model string) ([]byte, error) {
-	_, start, end, err := requestEnvelope(body)
-	if err != nil {
-		return nil, err
+// decodeEnvelope validates routing and collects views into the original
+// bytes. Native routes use the model span even when the key was escaped.
+func decodeEnvelope(body []byte) (requestEnvelope, error) {
+	var env requestEnvelope
+	document := jsonscan.Parse(body)
+	if document.Kind() != '{' {
+		return env, fmt.Errorf("request body must be a JSON object")
 	}
+	seenStream := false
+	obj := shape.NewObject()
+	for key, value := range document.Children() {
+		obj.Add(key, value)
+		switch {
+		case strings.EqualFold(key, "model"):
+			if key != "model" || env.modelSpan.Kind() != 0 {
+				return env, fmt.Errorf("model must appear once with exact lowercase spelling")
+			}
+			if value.Kind() != '"' || json.Unmarshal(value.Bytes(), &env.Model) != nil {
+				return env, fmt.Errorf("model must be a string")
+			}
+			env.modelSpan = value
+		case strings.EqualFold(key, "stream"):
+			if key != "stream" || seenStream {
+				return env, fmt.Errorf("stream must appear once with exact lowercase spelling")
+			}
+			if value.Kind() != 't' && value.Kind() != 'f' {
+				return env, fmt.Errorf("stream must be a boolean")
+			}
+			env.Stream = value.Kind() == 't'
+			seenStream = true
+		case strings.EqualFold(key, "messages"):
+			env.messages = value
+		default:
+			env.controls.Set(key, value.Bytes())
+		}
+	}
+	if strings.TrimSpace(env.Model) == "" {
+		return env, fmt.Errorf("model is required")
+	}
+	env.shape = obj.Node
+	return env, nil
+}
+
+// Only the final message can contain new tool errors in a replayed history.
+func lastMessage(messages jsonscan.Value) ([]byte, error) {
+	if messages.Kind() != 0 && messages.Kind() != 'n' && messages.Kind() != '[' {
+		return nil, fmt.Errorf("messages must be a non-empty array")
+	}
+	var last []byte
+	for _, msg := range messages.Children() {
+		if msg.Kind() != '{' {
+			return nil, fmt.Errorf("each message must be an object")
+		}
+		last = msg.Bytes()
+	}
+	if last == nil {
+		return nil, fmt.Errorf("request contains no messages")
+	}
+	return last, nil
+}
+
+// replaceModel preserves every byte outside the validated top-level model.
+func replaceModel(body []byte, span jsonscan.Value, model string) ([]byte, error) {
+	if span.Kind() != '"' {
+		return nil, fmt.Errorf("missing model span")
+	}
+	start, end := span.Start(), span.Start()+len(span.Bytes())
 	quoted, err := json.Marshal(model)
 	if err != nil {
 		return nil, err
@@ -81,35 +104,19 @@ func rewriteModel(body []byte, model string) ([]byte, error) {
 // preserving every other byte. Absent fields, non-integers, and values within
 // the limit are left alone; it reports whether anything changed.
 func clampTopLevelInts(body []byte, names []string, limit int64) ([]byte, bool) {
-	trimmed := bytes.TrimSpace(body)
-	if limit <= 0 || !json.Valid(body) || len(trimmed) == 0 || trimmed[0] != '{' {
+	if limit <= 0 {
 		return body, false
 	}
-	type span struct{ start, end int }
-	var spans []span
-	i := skipJSONSpace(body, 0) + 1
-	for {
-		i = skipJSONSpace(body, i)
-		if body[i] == '}' {
-			break
+	doc := jsonscan.Parse(body)
+	if doc.Kind() != '{' {
+		return body, false
+	}
+	var spans []jsonscan.Value
+	for key, field := range doc.Children() {
+		var value int64
+		if slices.Contains(names, key) && json.Unmarshal(field.Bytes(), &value) == nil && value > limit {
+			spans = append(spans, field)
 		}
-		keyEnd := skipJSONString(body, i)
-		var key string
-		_ = json.Unmarshal(body[i:keyEnd], &key)
-		i = skipJSONSpace(body, keyEnd) + 1 // colon
-		i = skipJSONSpace(body, i)
-		valueEnd := skipJSONValue(body, i)
-		for _, name := range names {
-			var value int64
-			if key == name && json.Unmarshal(body[i:valueEnd], &value) == nil && value > limit {
-				spans = append(spans, span{i, valueEnd})
-			}
-		}
-		i = skipJSONSpace(body, valueEnd)
-		if body[i] == '}' {
-			break
-		}
-		i++ // comma
 	}
 	if len(spans) == 0 {
 		return body, false
@@ -118,70 +125,22 @@ func clampTopLevelInts(body []byte, names []string, limit int64) ([]byte, bool) 
 	out := make([]byte, 0, len(body))
 	last := 0
 	for _, s := range spans {
-		out = append(out, body[last:s.start]...)
+		out = append(out, body[last:s.Start()]...)
 		out = append(out, replacement...)
-		last = s.end
+		last = s.Start() + len(s.Bytes())
 	}
 	return append(out, body[last:]...), true
 }
 
-// These skippers operate only on a document already checked by json.Valid.
-func skipJSONString(body []byte, i int) int {
-	for i++; i < len(body); i++ {
-		switch body[i] {
-		case '\\':
-			i++
-		case '"':
-			return i + 1
-		}
-	}
-	return len(body)
-}
-
-func skipJSONValue(body []byte, i int) int {
-	depth := 0
-	for i < len(body) {
-		switch body[i] {
-		case '"':
-			i = skipJSONString(body, i)
-			if depth == 0 {
-				return i
-			}
-			continue
-		case '{', '[':
-			depth++
-		case '}', ']':
-			if depth == 0 {
-				return i
-			}
-			depth--
-			if depth == 0 {
-				return i + 1
-			}
-		case ',', ' ', '\t', '\r', '\n':
-			if depth == 0 {
-				return i
-			}
-		}
-		i++
-	}
-	return i
-}
-
-func skipJSONSpace(body []byte, i int) int {
-	for i < len(body) && isJSONSpace(body[i]) {
-		i++
-	}
-	return i
-}
-
-func isJSONSpace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
-}
-
 // readBody enforces the configured maximum request body size.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	body, err := readAll(r.Body, s.cfg.Server.MaxBodyBytes)
+	// Bound the initial allocation even when Content-Length is untrusted.
+	var buf bytes.Buffer
+	if r.ContentLength > 0 && s.cfg.Server.MaxBodyBytes > 0 {
+		buf.Grow(int(min(r.ContentLength, s.cfg.Server.MaxBodyBytes, 1<<20)) + bytes.MinRead)
+	}
+	_, err := buf.ReadFrom(io.LimitReader(r.Body, s.cfg.Server.MaxBodyBytes+1))
+	body := buf.Bytes()
 	if err != nil || bodyTooLarge(body, s.cfg.Server.MaxBodyBytes) {
 		writeError(w, r, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body too large")
 		return nil, false

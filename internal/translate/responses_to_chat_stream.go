@@ -412,19 +412,17 @@ func (c *responsesFromChatContent) sawEmpty() {
 func (c *responsesFromChatContent) sawText() { *c = responsesFromChatContentText }
 
 func NewResponsesStreamFromChat(writer io.Writer, flush func(), model string) *ResponsesStreamFromChatWriter {
-	return newResponsesStreamFromChat(writer, flush, model, nil)
+	return NewResponsesStreamFromChatForRequest(writer, flush, model, nil)
 }
 
 func NewResponsesStreamFromChatForRequest(writer io.Writer, flush func(), model string, requestBody []byte) *ResponsesStreamFromChatWriter {
 	namespaces, _ := responseNamespaceMap(requestBody)
-	stream := newResponsesStreamFromChat(writer, flush, model, namespaces)
-	stream.stream.request = requestBody
-	return stream
-}
-
-func newResponsesStreamFromChat(writer io.Writer, flush func(), model string, namespaces map[string]responseNamespaceTool) *ResponsesStreamFromChatWriter {
-	return &ResponsesStreamFromChatWriter{stream: responsesItemStream{writer: writer, flush: flush, model: model},
-		namespaces: namespaces, tools: map[int][]*streamedResponseItem{}, callIDs: responseCallIDs{}}
+	return &ResponsesStreamFromChatWriter{
+		stream:     responsesItemStream{request: requestBody, writer: writer, flush: flush, model: model},
+		namespaces: namespaces,
+		tools:      map[int][]*streamedResponseItem{},
+		callIDs:    responseCallIDs{},
+	}
 }
 
 func (s *ResponsesStreamFromChatWriter) Consume(body io.Reader) error {

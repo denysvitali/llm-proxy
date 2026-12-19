@@ -18,28 +18,10 @@ import (
 // message items become user/assistant messages, function_call /
 // function_call_output items become assistant tool_calls / tool results.
 func ResponsesToChat(body []byte, model string) ([]byte, error) {
-	if err := validateGenerationControls(body, "openai-responses"); err != nil {
-		return nil, err
-	}
-	controls, err := translatedOpenAIControls(body, "openai-responses", "openai-chat")
+	req, err := parseResponsesTranslation(body, "openai-chat")
 	if err != nil {
 		return nil, err
 	}
-	var req responsesRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, err
-	}
-	input, err := req.inputItems()
-	if err != nil {
-		return nil, fmt.Errorf("decode input: %w", err)
-	}
-	if len(input) == 0 {
-		return nil, fmt.Errorf("request contains no input items")
-	}
-	if err := validateResponsesHistory(input); err != nil {
-		return nil, err
-	}
-
 	converted := openAIRequest{
 		Model:       model,
 		Temperature: req.Temperature,
@@ -57,16 +39,8 @@ func ResponsesToChat(body []byte, model string) ([]byte, error) {
 		converted.Messages = append(converted.Messages, openAIMessage{Role: "system", Content: *req.Instructions})
 	}
 
-	tools, namespaces, err := responsesTools(body)
-	if err != nil {
-		return nil, fmt.Errorf("decode tools: %w", err)
-	}
-	choice, err := responsesWireToolChoice(req.ToolChoice, namespaces)
-	if err != nil {
-		return nil, err
-	}
-	for i := range input {
-		converted.Messages, err = appendResponsesItemToChat(converted.Messages, input, i, namespaces)
+	for i := range req.items {
+		converted.Messages, err = appendResponsesItemToChat(converted.Messages, req.items, i, req.namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -75,16 +49,16 @@ func ResponsesToChat(body []byte, model string) ([]byte, error) {
 		return nil, fmt.Errorf("request contains no translatable input")
 	}
 
-	converted.Tools, err = responsesToolsToChat(tools)
+	converted.Tools, err = responsesToolsToChat(req.Tools)
 	if err != nil {
 		return nil, err
 	}
-	converted.ToolChoice = responsesToolChoiceToChatWithNamespaces(choice, nil)
+	converted.ToolChoice = responsesToolChoiceToChatWithNamespaces(req.ToolChoice, nil)
 	if req.ParallelToolCalls != nil {
 		converted.ParallelToolCalls = req.ParallelToolCalls
 	}
 
-	return marshalWithOpenAIControls(converted, controls)
+	return marshalWithOpenAIControls(converted, req.controls)
 }
 
 // appendResponsesItemToChat appends the chat message(s) for input[i].
@@ -252,7 +226,7 @@ func responsesToolChoiceToChatWithNamespaces(raw any, namespaces map[string]resp
 // ResponsesFromChat converts a non-streaming chat-completions response into
 // an OpenAI Responses response object.
 func ResponsesFromChat(body []byte, model string) ([]byte, error) {
-	return responsesFromChat(body, model, nil, nil)
+	return ResponsesFromChatForRequest(body, model, nil)
 }
 
 // ResponsesFromChatForRequest is the request-aware form of ResponsesFromChat.
@@ -263,10 +237,6 @@ func ResponsesFromChatForRequest(body []byte, model string, requestBody []byte) 
 	if err != nil {
 		return nil, fmt.Errorf("decode request tools: %w", err)
 	}
-	return responsesFromChat(body, model, namespaces, requestBody)
-}
-
-func responsesFromChat(body []byte, model string, namespaces map[string]responseNamespaceTool, requestBody []byte) ([]byte, error) {
 	var chat chatResponseOut
 	if err := json.Unmarshal(body, &chat); err != nil {
 		return nil, err

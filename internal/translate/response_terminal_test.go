@@ -114,36 +114,26 @@ func TestBufferedChatReasoningSpentBudget(t *testing.T) {
 }
 
 func TestBufferedTerminalBoundaries(t *testing.T) {
-	for _, stop := range []string{"pause_turn", "unknown"} {
-		body := []byte(fmt.Sprintf(`{"stop_reason":%q,"content":[{"type":"text","text":"partial"}]}`, stop))
-		for name, convert := range map[string]func([]byte, string) ([]byte, error){"chat": ChatFromAnthropic, "responses": ResponsesFromAnthropic} {
-			t.Run("messages/"+stop+"/"+name, func(t *testing.T) {
+	type converter func([]byte, string) ([]byte, error)
+	check := func(source string, body []byte, targets map[string]converter) {
+		for name, convert := range targets {
+			t.Run(source+"/"+name, func(t *testing.T) {
 				if out, err := convert(body, "model"); err == nil || len(out) != 0 {
-					t.Fatalf("expected unsupported stop error, got %s, %v", out, err)
+					t.Fatalf("expected terminal error, got %s, %v", out, err)
 				}
 			})
 		}
+	}
+	messages := map[string]converter{"chat": ChatFromAnthropic, "responses": ResponsesFromAnthropic}
+	for _, stop := range []string{"pause_turn", "unknown"} {
+		body := []byte(fmt.Sprintf(`{"stop_reason":%q,"content":[{"type":"text","text":"partial"}]}`, stop))
+		check("messages/"+stop, body, messages)
 	}
 	for _, finish := range []string{"function_call", "unknown", "error"} {
 		body := []byte(fmt.Sprintf(`{"choices":[{"finish_reason":%q,"message":{"content":"partial"}}]}`, finish))
-		for name, convert := range map[string]func([]byte, string) ([]byte, error){
-			"responses": ResponsesFromChat,
-			"messages":  func(body []byte, model string) ([]byte, error) { return FromOpenAI(body, model, false) },
-		} {
-			t.Run("chat/"+finish+"/"+name, func(t *testing.T) {
-				if out, err := convert(body, "model"); err == nil || len(out) != 0 {
-					t.Fatalf("expected unsupported finish error, got %s, %v", out, err)
-				}
-			})
-		}
+		check("chat/"+finish, body, map[string]converter{"responses": ResponsesFromChat, "messages": func(body []byte, model string) ([]byte, error) { return FromOpenAI(body, model, false) }})
 	}
-	for name, convert := range map[string]func([]byte, string) ([]byte, error){"chat": ChatFromAnthropic, "responses": ResponsesFromAnthropic} {
-		t.Run("messages/error/"+name, func(t *testing.T) {
-			if out, err := convert([]byte(`{"type":"error","error":{"type":"overloaded_error","message":"unavailable"}}`), "model"); err == nil || len(out) != 0 {
-				t.Fatalf("expected upstream error, got %s, %v", out, err)
-			}
-		})
-	}
+	check("messages/error", []byte(`{"type":"error","error":{"type":"overloaded_error","message":"unavailable"}}`), messages)
 }
 
 func TestBufferedRefusalRoundTrips(t *testing.T) {

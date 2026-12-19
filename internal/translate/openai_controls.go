@@ -71,8 +71,8 @@ func (c *openAIControlTranslation) reject(name string) error {
 // translatedOpenAIControls handles controls independently of message conversion.
 // Native routes never call it: provider extensions remain upstream-owned there.
 func translatedOpenAIControls(body []byte, source, target string) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	fields, err := validatedFields(body, source)
+	if err != nil {
 		return nil, err
 	}
 	c := &openAIControlTranslation{fields: fields, out: make(map[string]json.RawMessage), source: source, target: target}

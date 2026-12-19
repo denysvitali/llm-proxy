@@ -279,7 +279,7 @@ func (s *Server) exchangeChain(
 // the inspector. wireKind is empty when no wire could be chosen at all.
 func (s *Server) noteRejection(r *http.Request, rt route, env translateEnv, wireKind backend.Kind, message string) {
 	trace := &stats.ShapeTrace{ClientKind: string(env.kind), WireKind: string(wireKind)}
-	trace.RequestClient = shape.Infer(env.body)
+	trace.RequestClient = env.clientShape
 	s.stats.RecordRejection(stats.Rejection{
 		Backend: rt.backend.Name(), Model: rt.model, ProxyRequestID: RequestID(r.Context()),
 		Kind: string(wireKind), Message: message, Shapes: trace,
@@ -374,8 +374,14 @@ func (s *Server) exchange(
 	// sent and what this attempt actually forwards. Values never leave here.
 	tr.shapes.ClientKind, tr.shapes.WireKind = string(env.kind), string(wireFormat)
 	tr.native = wire.native
-	tr.noteClientRequest(shape.Infer(env.body))
-	tr.noteUpstreamRequest(shape.Infer(payload))
+	tr.noteClientRequest(env.clientShape)
+	// Model and output-limit rewrites only replace scalar values of the
+	// same type. MCP flattening and reasoning injection can change keys.
+	if wire.native && !env.flattened && env.reasoningEffort == "" {
+		tr.noteUpstreamRequest(env.clientShape)
+	} else {
+		tr.noteUpstreamRequest(shape.Infer(payload))
+	}
 	// Every attempt's body is sniffed against the same tracker: usage fields
 	// fold by high-water mark, so a recovered retry keeps its stats and a
 	// discarded partial one cannot inflate them. All sniffers close when

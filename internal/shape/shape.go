@@ -15,7 +15,10 @@ package shape
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"sort"
+
+	"github.com/denysvitali/llm-proxy/internal/jsonscan"
 )
 
 // Node is one JSON value's inferred shape. Types is a sorted union because a
@@ -79,121 +82,80 @@ func (b *Budget) take() bool {
 // JSON. It accepts any top-level value; the proxy's request bodies are
 // objects, but response bodies may be arrays.
 func Infer(data []byte) *Node {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	node, err := inferValue(dec, 0, &Budget{})
-	if err != nil {
+	value := jsonscan.Parse(data)
+	if value.Kind() == 0 {
 		return nil
+	}
+	return inferInto(nil, value, 0, &Budget{})
+}
+
+// Object collects a shape during a caller's existing field traversal.
+type Object struct {
+	Node   *Node
+	depth  int
+	budget *Budget
+}
+
+func NewObject() Object {
+	return Object{Node: &Node{Types: []string{TypeObject}, Keys: map[string]*Node{}}, budget: &Budget{nodes: 1}}
+}
+
+func (obj Object) Add(key string, item jsonscan.Value) {
+	node := obj.Node
+	child, exists := node.Keys[key]
+	if !exists && len(node.Keys) >= maxKeys {
+		node.Cut = true
+		return
+	}
+	node.Keys[key] = inferInto(child, item, obj.depth+1, obj.budget)
+}
+
+// Build a union directly into private nodes. Repeated messages and stream
+// events normally share all their keys and types, so they need no new tree.
+func inferInto(node *Node, value jsonscan.Value, depth int, budget *Budget) *Node {
+	if node == nil {
+		node = &Node{}
+	}
+	if depth > MaxDepth || !budget.take() {
+		node.Cut = true
+		return node
+	}
+	switch value.Kind() {
+	case '{':
+		node.addType(TypeObject)
+		if node.Keys == nil {
+			node.Keys = make(map[string]*Node)
+		}
+		obj := Object{node, depth, budget}
+		for key, item := range value.Children() {
+			obj.Add(key, item)
+		}
+	case '[':
+		node.addType(TypeArray)
+		count := 0
+		for _, item := range value.Children() {
+			if count == maxArraySamples {
+				node.Cut = true
+				break
+			}
+			node.Items = inferInto(node.Items, item, depth+1, budget)
+			count++
+		}
+	case '"':
+		node.addType(TypeString)
+	case 't', 'f':
+		node.addType(TypeBoolean)
+	case 'n':
+		node.addType(TypeNull)
+	default:
+		node.addType(TypeNumber)
 	}
 	return node
 }
 
-func inferValue(dec *json.Decoder, depth int, budget *Budget) (*Node, error) {
-	if depth > MaxDepth || !budget.take() {
-		if err := skipValue(dec); err != nil {
-			return nil, err
-		}
-		return &Node{Cut: true}, nil
-	}
-	token, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	switch value := token.(type) {
-	case json.Delim:
-		switch value {
-		case '{':
-			return inferObject(dec, depth, budget)
-		case '[':
-			return inferArray(dec, depth, budget)
-		}
-		return nil, nil
-	case string:
-		return &Node{Types: []string{TypeString}}, nil
-	case json.Number, float64:
-		return &Node{Types: []string{TypeNumber}}, nil
-	case bool:
-		return &Node{Types: []string{TypeBoolean}}, nil
-	case nil:
-		return &Node{Types: []string{TypeNull}}, nil
-	}
-	return nil, nil
-}
-
-func inferObject(dec *json.Decoder, depth int, budget *Budget) (*Node, error) {
-	node := &Node{Types: []string{TypeObject}, Keys: map[string]*Node{}}
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-		key, _ := token.(string)
-		child, err := inferValue(dec, depth+1, budget)
-		if err != nil {
-			return nil, err
-		}
-		if child == nil {
-			continue
-		}
-		if _, exists := node.Keys[key]; !exists && len(node.Keys) >= maxKeys {
-			node.Cut = true
-			continue
-		}
-		node.Keys[key] = Merge(node.Keys[key], child)
-	}
-	if _, err := dec.Token(); err != nil { // closing brace
-		return nil, err
-	}
-	return node, nil
-}
-
-func inferArray(dec *json.Decoder, depth int, budget *Budget) (*Node, error) {
-	node := &Node{Types: []string{TypeArray}}
-	index := 0
-	for dec.More() {
-		if index >= maxArraySamples {
-			// Stop following elements; further elements cannot add a shape the
-			// sample does not already represent often enough to be worth it.
-			node.Cut = true
-			if err := skipValue(dec); err != nil {
-				return nil, err
-			}
-			index++
-			continue
-		}
-		child, err := inferValue(dec, depth+1, budget)
-		if err != nil {
-			return nil, err
-		}
-		node.Items = Merge(node.Items, child)
-		index++
-	}
-	if _, err := dec.Token(); err != nil { // closing bracket
-		return nil, err
-	}
-	return node, nil
-}
-
-// skipValue consumes one JSON value from the token stream.
-func skipValue(dec *json.Decoder) error {
-	depth := 0
-	for {
-		token, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if delim, ok := token.(json.Delim); ok {
-			switch delim {
-			case '{', '[':
-				depth++
-				continue
-			case '}', ']':
-				depth--
-			}
-		}
-		if depth == 0 {
-			return nil
-		}
+func (n *Node) addType(kind string) {
+	if i, found := slices.BinarySearch(n.Types, kind); !found {
+		n.Types = slices.Insert(n.Types, i, kind)
 	}
 }
 
@@ -331,12 +293,12 @@ func (a *bodyAccumulator) add(payload []byte) {
 		}
 		a.order = append(a.order, name)
 	}
-	node := Infer(payload)
-	if node == nil {
+	value := jsonscan.Parse(payload)
+	if value.Kind() == 0 {
 		a.skipped++
 		return
 	}
-	a.events[name] = Merge(a.events[name], node)
+	a.events[name] = inferInto(a.events[name], value, 0, &Budget{})
 }
 
 // body renders the accumulated payloads.

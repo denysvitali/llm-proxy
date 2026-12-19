@@ -83,21 +83,23 @@ func validateAnthropicTranslation(request *Request, responses bool) ([]Anthropic
 // server tools, which have no OpenAI equivalent. Hints with no effect on what
 // is computed are stripped.
 func anthropicFunctionTool(raw json.RawMessage) (AnthropicTool, bool, error) {
-	var header struct {
-		Type string `json:"type"`
+	// Accept known client annotations without re-marshalling the tool schema.
+	var wire struct {
+		AnthropicTool
+		Type                string          `json:"type"`
+		CacheControl        json.RawMessage `json:"cache_control"`
+		DeferLoading        json.RawMessage `json:"defer_loading"`
+		EagerInputStreaming json.RawMessage `json:"eager_input_streaming"`
+		Strict              json.RawMessage `json:"strict"`
 	}
-	if err := json.Unmarshal(raw, &header); err != nil {
-		return AnthropicTool{}, false, fmt.Errorf("messages tool must be an object")
-	}
-	if header.Type != "" && header.Type != "custom" {
+	err := decodeContentPart(raw, &wire)
+	if wire.Type != "" && wire.Type != "custom" {
 		return AnthropicTool{}, false, nil
 	}
-	raw = stripAnthropicAnnotations(raw, "type", "cache_control", "defer_loading", "eager_input_streaming", "strict")
-	var tool AnthropicTool
-	if err := decodeContentPart(raw, &tool); err != nil {
+	if err != nil {
 		return AnthropicTool{}, false, fmt.Errorf("unsupported Messages tool fields: %w", err)
 	}
-	return tool, true, nil
+	return wire.AnthropicTool, true, nil
 }
 
 // applyAnthropicToolChanges folds the tool_addition and tool_removal blocks

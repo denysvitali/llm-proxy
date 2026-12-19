@@ -7,6 +7,8 @@ import (
 	"io"
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
+	"github.com/denysvitali/llm-proxy/internal/jsonscan"
+	"github.com/denysvitali/llm-proxy/internal/shape"
 	"github.com/denysvitali/llm-proxy/internal/translate"
 	"github.com/sirupsen/logrus"
 )
@@ -25,6 +27,10 @@ type streamTranslator interface {
 
 // translateEnv carries everything a conversion needs about one request.
 type translateEnv struct {
+	modelSpan       jsonscan.Value
+	clientShape     *shape.Node
+	flattened       bool
+	anthropic       *translate.Request
 	kind            backend.Kind // inbound API the client spoke
 	body            []byte       // raw inbound request body
 	model           string       // upstream model name sent to the backend
@@ -84,11 +90,7 @@ func anthropicClientPath[S streamTranslator](
 		client: backend.KindAnthropic,
 		kind:   wire,
 		encode: func(env translateEnv) ([]byte, error) {
-			request, err := translate.ParseRequest(env.body)
-			if err != nil {
-				return nil, err
-			}
-			return encode(request, env.model)
+			return encode(env.anthropic, env.model)
 		},
 		decode: func(env translateEnv, data []byte) ([]byte, error) {
 			return decode(data, env.clientModel, false)

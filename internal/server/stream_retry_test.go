@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
-	"github.com/denysvitali/llm-proxy/internal/config"
 )
 
 // scriptedBackend plays a queue of Send outcomes; the last step repeats once
@@ -600,14 +599,7 @@ func TestStreamSurfacesBreakAfterContent(t *testing.T) {
 	}
 }
 
-// newMsgServerWith routes m1 at the given backend, mirroring newMsgServer's
-// config without needing a throwaway fake.
 func newMsgServerWith(t *testing.T, fb backend.Backend) *Server {
 	t.Helper()
-	cfg := &config.Config{
-		Backends:     []config.BackendConfig{{Type: "fake", APIKey: "k"}},
-		Routes:       map[string]config.ModelRoute{"m1": {Backend: "fake", Model: "upstream-m1"}},
-		DefaultRoute: config.ModelRoute{Backend: "fake"},
-	}
-	return New(cfg, msgQuietLogger(), nil, []backend.Backend{fb})
+	return newMsgServer(t, fb, nil)
 }

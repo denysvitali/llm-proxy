@@ -85,7 +85,7 @@ func mcpResultText(raw json.RawMessage) string {
 // returned untouched (same bytes); otherwise top-level fields keep their
 // values but not their byte layout.
 func FlattenMCPBlocks(body []byte) ([]byte, bool) {
-	if !bytes.Contains(body, []byte(`"mcp_tool_use"`)) && !bytes.Contains(body, []byte(`"mcp_tool_result"`)) {
+	if !bytes.Contains(body, []byte("mcp_tool_")) {
 		return body, false
 	}
 	var request map[string]json.RawMessage
