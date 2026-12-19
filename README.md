@@ -1283,6 +1283,11 @@ window is smaller (e.g. `262000` for `opendesign/kimi-k2.7-code`).
 
 ### Fallbacks
 
+The proxy buffers up to 16 MiB for a non-streaming inference response.
+Larger replies trigger fallback or HTTP 502 if no backend remains.
+Streaming replies bypass this buffer. Native status and Codex turn headers
+come from the attempt that actually delivers the response.
+
 A route (or backend) can name fallback backends that take over when the
 primary fails **before anything has reached the client** — transport errors,
 a spent retry budget, or a server-side 5xx. A transient upstream failure

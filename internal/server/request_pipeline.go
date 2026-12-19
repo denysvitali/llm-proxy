@@ -8,6 +8,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
+	"github.com/denysvitali/llm-proxy/internal/stats"
 	"github.com/denysvitali/llm-proxy/internal/translate"
 )
 
@@ -65,6 +66,45 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, kind ba
 	s.exchangeChain(w, r, log, rt, dialect, env)
 }
 
+// preparedRoute keeps the upstream request and its reverse translation
+// together. Each fallback starts from a fresh copy of the client environment.
+type preparedRoute struct {
+	rt   route
+	wire resolvedWire
+	env  translateEnv
+	req  *backend.Request
+}
+
+func (s *Server) prepareRoute(r *http.Request, log logrus.FieldLogger, rt route, env translateEnv) (preparedRoute, error) {
+	wire, ok := resolveWire(env.kind, rt.backend, rt.model)
+	if !ok {
+		err := fmt.Errorf("backend %s does not support the %s API", rt.backend.Name(), kindName(env.kind))
+		s.noteRejection(r, rt, env, "", err.Error())
+		return preparedRoute{}, err
+	}
+	env.model = rt.model
+	kind := wire.kind(env.kind)
+	payload, err := prepareRouteRequest(rt, wire, &env)
+	if err == nil {
+		payload, err = applyCodexReasoningEffort(rt, wire, payload, env.reasoningEffort)
+	}
+	if err != nil {
+		s.noteRejection(r, rt, env, kind, err.Error())
+		return preparedRoute{}, err
+	}
+	req := &backend.Request{
+		Kind:      kind,
+		Model:     rt.model,
+		RawBody:   s.clampOutputTokens(log, rt, kind, payload),
+		Header:    r.Header.Clone(),
+		Streaming: env.streaming,
+	}
+	if bc, ok := s.cfg.BackendByType(rt.backend.Name()); ok {
+		req.TracePropagation = bc.TracePropagation
+	}
+	return preparedRoute{rt: rt, wire: wire, env: env, req: req}, nil
+}
+
 // prepareRouteRequest encodes a request for one fallback route. Native
 // requests only rewrite the model, preserving provider-specific fields and
 // original bytes. Translation adds the inbound protocol's validation and
@@ -97,4 +137,16 @@ func prepareRouteRequest(rt route, wire resolvedWire, env *translateEnv) ([]byte
 		return nil, fmt.Errorf("cannot translate request for backend %s: %v", rt.backend.Name(), err)
 	}
 	return payload, nil
+}
+
+// noteRejection records a route the proxy refused before dispatch, with the
+// client request's key/type structure so the offending field is visible in
+// the inspector. wireKind is empty when no wire could be chosen at all.
+func (s *Server) noteRejection(r *http.Request, rt route, env translateEnv, wireKind backend.Kind, message string) {
+	trace := &stats.ShapeTrace{ClientKind: string(env.kind), WireKind: string(wireKind)}
+	trace.RequestClient = env.clientShape
+	s.stats.RecordRejection(stats.Rejection{
+		Backend: rt.backend.Name(), Model: rt.model, ProxyRequestID: RequestID(r.Context()),
+		Kind: string(wireKind), Message: message, Shapes: trace,
+	})
 }

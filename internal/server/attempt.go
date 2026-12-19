@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/denysvitali/llm-proxy/internal/shape"
 	"github.com/denysvitali/llm-proxy/internal/stats"
 )
 
@@ -59,7 +60,8 @@ type tracker struct {
 	shapes   stats.ShapeTrace
 	// native marks a passthrough exchange, where the relayed bytes are the
 	// upstream body itself; the response shape then needs no second tap.
-	native bool
+	native   bool
+	response *sniffer
 }
 
 // track starts recording a dispatched upstream request.
@@ -147,6 +149,7 @@ func (t *tracker) done() {
 		return
 	}
 	t.finished = true
+	t.finishResponse()
 	t.finishShapes()
 	a := stats.Attempt{
 		At: time.Now(), Backend: t.labels[0], Model: t.labels[1],
@@ -165,4 +168,24 @@ func (t *tracker) done() {
 		}
 	}
 	t.store.RecordAttempt(a)
+}
+
+func (tr *tracker) inspectExchange(id string, plan preparedRoute) {
+	req, wire, env := plan.req, plan.wire, plan.env
+	// Keep only request metadata in the dashboard history. The request and
+	// translated payloads can contain prompts, tool inputs, and credentials;
+	// neither should outlive this exchange in proxy-owned state.
+	tr.inspect(id, string(req.Kind))
+	// Record the key/type structure of both request sides: what the client
+	// sent and what this attempt actually forwards. Values never leave here.
+	tr.shapes.ClientKind, tr.shapes.WireKind = string(env.kind), string(req.Kind)
+	tr.native = wire.native
+	tr.noteClientRequest(env.clientShape)
+	// Model and output-limit rewrites only replace scalar values of the
+	// same type. MCP flattening and reasoning injection can change keys.
+	if wire.native && !env.flattened && env.reasoningEffort == "" {
+		tr.noteUpstreamRequest(env.clientShape)
+	} else {
+		tr.noteUpstreamRequest(shape.Infer(req.RawBody))
+	}
 }

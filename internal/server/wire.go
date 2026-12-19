@@ -19,10 +19,10 @@ import (
 // protocol-specific errors and stream failures.
 
 // streamTranslator consumes an upstream SSE stream and emits client-dialect
-// events; Finish is idempotent and always called.
+// events. Fail must report a break after output in the same dialect.
 type streamTranslator interface {
 	Consume(io.Reader) error
-	Finish()
+	Fail(message string)
 }
 
 // translateEnv carries everything a conversion needs about one request.

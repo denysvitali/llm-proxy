@@ -286,3 +286,68 @@ func TestResolveChainDedupsAndCaps(t *testing.T) {
 		t.Fatalf("chain = %v, want %v", got, want)
 	}
 }
+
+// A discarded attempt must never pin the next Codex turn to its upstream.
+func TestNativeHeadersFollowDeliveredResponse(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, fallback := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stream=%t/fallback=%t", stream, fallback), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					failed := &backend.Response{
+						Status: http.StatusOK,
+						Header: http.Header{"X-Codex-Turn-State": {"discarded"}, "X-Models-Etag": {"stale"}},
+						Body:   &failingBody{},
+					}
+					success := jsonResponse(http.StatusOK, `{"id":"resp_1"}`)
+					if stream {
+						success = sseResponse("text/event-stream", "data: {\"type\":\"response.completed\"}\n\n")
+					}
+					success.Header.Set("X-Codex-Turn-State", "delivered")
+					steps := []step{{resp: failed}}
+					if !fallback {
+						steps = append(steps, step{resp: success})
+					}
+					primary := newNamedScripted("fake", backend.KindOpenAIResponses, steps...)
+					secondary := newNamedScripted("second", backend.KindOpenAIResponses, step{resp: success})
+					s := newFallbackServer(t, primary, secondary, config.BackendConfig{Type: "fake"}, fallbackRoute())
+					defer func() { _ = s.Close() }()
+					rec := postMsg(t, s, "/v1/responses", fmt.Sprintf(`{"model":"m1","input":"hi","stream":%t}`, stream))
+					h := rec.Result().Header
+					if rec.Code != http.StatusOK || h.Get("X-Codex-Turn-State") != "delivered" || h.Get("X-Models-Etag") != "" {
+						t.Fatalf("status %d, headers %v, body %s", rec.Code, h, rec.Body)
+					}
+					if (secondary.callCount() > 0) != fallback {
+						t.Fatalf("unexpected fallback count %d", secondary.callCount())
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestFallbackPreparesOriginalRequestForNewWire(t *testing.T) {
+	primary := &fakeOABackend{
+		name: "fake", kinds: map[backend.Kind]bool{backend.KindOpenAIChat: true},
+		status: http.StatusBadGateway, body: `{"error":{"message":"unavailable"}}`,
+	}
+	secondary := &fakeOABackend{name: "second", body: `{"id":"msg_1"}`}
+	routes := fallbackRoute()
+	routes["m1"].Fallbacks[0].Model = "replacement"
+	s := newFallbackServer(t, primary, secondary,
+		config.BackendConfig{Type: "fake", RetryAttempts: new(int)}, routes)
+	defer func() { _ = s.Close() }()
+	const raw = `{"model":"m1", "max_tokens":16, "messages":[{"role":"user","content":"hello"}]}`
+	rec := postMsg(t, s, "/v1/messages", raw)
+	first, second := primary.lastRequest(), secondary.lastRequest()
+	if rec.Code != http.StatusOK || first == nil || second == nil {
+		t.Fatalf("expected fallback, got %d %s", rec.Code, rec.Body)
+	}
+	if first.Kind != backend.KindOpenAIChat || first.Model != "upstream-m1" {
+		t.Fatalf("unexpected first request %s/%s", first.Kind, first.Model)
+	}
+	first.Header.Set("X-Test", "primary")
+	want := strings.Replace(raw, `"m1"`, `"replacement"`, 1)
+	if second.Kind != backend.KindAnthropic || second.Header.Get("X-Test") != "" || string(second.RawBody) != want {
+		t.Fatalf("unexpected fallback %s %s %s", second.Kind, second.Header, second.RawBody)
+	}
+}

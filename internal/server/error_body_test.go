@@ -180,3 +180,14 @@ func TestRelayTranslatedItemLimitGap(t *testing.T) {
 		t.Fatalf("non-item-limit message altered: %s", body2)
 	}
 }
+
+func TestOversizedBufferedResponseDoesNotCommitPartialJSON(t *testing.T) {
+	upstream := newScripted(backend.KindAnthropic, step{resp: jsonResponse(http.StatusOK,
+		`{"text":"`+strings.Repeat("x", maxBufferedResponse)+`"}`)})
+	s := newMsgServerWith(t, upstream)
+	defer func() { _ = s.Close() }()
+	rec := postMsg(t, s, "/v1/messages", `{"model":"m1","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "buffer limit") || upstream.callCount() != 1 {
+		t.Fatalf("got status %d, %d bytes, %d attempts", rec.Code, rec.Body.Len(), upstream.callCount())
+	}
+}

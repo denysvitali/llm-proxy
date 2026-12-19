@@ -74,9 +74,12 @@ func TestExchangeFailureDeliveryAndTrace(t *testing.T) {
 					}
 					rec := httptest.NewRecorder()
 					req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-					result := s.exchange(rec, req, msgQuietLogger(), rt, anthropicDialect(), wire,
-						[]byte(`{"model":"upstream-m1"}`), http.Header{},
-						translateEnv{kind: backend.KindAnthropic, clientModel: "m1", streaming: tc.streaming}, final)
+					plan := preparedRoute{
+						rt: rt, wire: wire,
+						env: translateEnv{kind: backend.KindAnthropic, clientModel: "m1", streaming: tc.streaming},
+						req: &backend.Request{Kind: tc.kind, Model: rt.model, RawBody: []byte(`{"model":"upstream-m1"}`), Header: req.Header, Streaming: tc.streaming},
+					}
+					result := s.exchange(req.Context(), rec, msgQuietLogger(), anthropicDialect(), plan, final)
 					if result.outcome != exchangeFailed || result.committed != final || result.fallbackEligible == final {
 						t.Fatalf("result = %+v, want failed, committed=%t, fallback=%t", result, final, !final)
 					}

@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 )
 
@@ -17,11 +16,7 @@ func copyUpstreamRetryAfter(dst, src http.Header) {
 	}
 }
 
-func readAll(r io.Reader, limit int64) ([]byte, error) {
-	return io.ReadAll(io.LimitReader(r, limit+1))
-}
-
-// bodyTooLarge reports whether readAll hit the limit.
+// bodyTooLarge reports whether a bounded request read exceeded the limit.
 func bodyTooLarge(b []byte, limit int64) bool { return int64(len(b)) > limit }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

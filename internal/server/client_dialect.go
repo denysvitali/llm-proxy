@@ -21,7 +21,7 @@ import (
 // in-band failure once content has already been forwarded.
 type clientDialect struct {
 	writeError    func(w http.ResponseWriter, status int, errType, message string)
-	relayError    func(w http.ResponseWriter, resp *backend.Response)
+	relayError    func(w http.ResponseWriter, resp *backend.Response, data []byte)
 	errorBody     func(status int, message string) any
 	surfaceStream func(w http.ResponseWriter, message string)
 }

@@ -19,9 +19,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 // relayAnthropicUpstreamError forwards a non-2xx native upstream response to
 // the client: the upstream body verbatim (capped at maxErrorRelay) when there
 // is one, an Anthropic-shaped error derived from the status otherwise.
-func relayAnthropicUpstreamError(w http.ResponseWriter, resp *backend.Response) {
+func relayAnthropicUpstreamError(w http.ResponseWriter, resp *backend.Response, data []byte) {
 	copyUpstreamRetryAfter(w.Header(), resp.Header)
-	data, _ := readAll(resp.Body, maxErrorRelay)
 	if len(data) > 0 {
 		if contentType := resp.Header.Get("Content-Type"); contentType != "" {
 			w.Header().Set("Content-Type", contentType)

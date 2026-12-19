@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/denysvitali/llm-proxy/internal/backend"
 	"github.com/denysvitali/llm-proxy/internal/shape"
 	"github.com/denysvitali/llm-proxy/internal/sse"
 	"github.com/denysvitali/llm-proxy/internal/stats"
@@ -99,6 +100,24 @@ type sniffer struct {
 	tap *shape.Tap
 }
 
+// observeResponse keeps one parsing buffer per in-flight request. Every
+// retry settles the prior response before reading a new body.
+func (t *tracker) observeResponse(resp *backend.Response, streaming bool) {
+	streaming = streaming || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream")
+	t.response = newSniffer(resp.Body, t, streaming, resp.Status)
+	resp.Body = t.response
+}
+
+// finishResponse folds usage by high-water mark and releases the copy even
+// when another retry follows. Close is idempotent for canceled requests.
+func (t *tracker) finishResponse() {
+	if t.response != nil {
+		t.response.Finish()
+		_ = t.response.Close()
+		t.response = nil
+	}
+}
+
 // newSniffer wraps one attempt's body. The status is frozen at creation:
 // several attempts may share a tracker across retries, and a deferred Finish
 // must judge the body it held, not whatever status the tracker carries by
@@ -168,7 +187,7 @@ func (sn *sniffer) verdict(data []byte) sniffVerdict {
 //     leave earlier messages alone, so a recovered retry keeps the reason of
 //     the attempt that failed.
 //   - A 2xx reply whose JSON body carries a top-level "error" object (the
-//     gateway/quota shape relayNativeBuffered rejects) marks the request as a
+//     gateway/quota shape nativeJSON rejects) marks the request as a
 //     failure so uptime stays honest.
 func (sn *sniffer) Finish() {
 	data := sn.buf.Bytes()

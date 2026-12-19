@@ -57,7 +57,7 @@ func TestExchangeResultTransitions(t *testing.T) {
 	if served.outcome != exchangeOK || served.stage() != exchangeStageCommitted {
 		t.Fatalf("cancel changed a served result: %+v", served)
 	}
-	if exchangeOutcomeName(exchangeSurfaced) != "surfaced" || exchangeOutcome(99).String() != "unknown" {
+	if exchangeSurfaced.String() != "surfaced" || exchangeOutcome(99).String() != "unknown" {
 		t.Fatal("outcome names changed")
 	}
 }
@@ -80,8 +80,8 @@ func TestGatedWriterStates(t *testing.T) {
 		t.Fatalf("first write: err=%v state=%v", err, g.state)
 	}
 	_, _ = g.Write([]byte("b"))
-	if opened != 1 || buf.String() != "ab" || g.wrote != 2 {
-		t.Fatalf("opened=%d buf=%q wrote=%d", opened, buf.String(), g.wrote)
+	if opened != 1 || buf.String() != "ab" {
+		t.Fatalf("opened=%d buf=%q", opened, buf.String())
 	}
 
 	boom := errors.New("boom")

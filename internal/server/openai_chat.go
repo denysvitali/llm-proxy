@@ -55,10 +55,8 @@ func copyCodexResponseHeaders(dst, src http.Header) {
 // relayOpenAIUpstreamError answers a non-2xx upstream response: forward up to
 // maxErrorRelay bytes of the upstream body (with its Content-Type) when there
 // is one, otherwise synthesize an OpenAI error with the mapped type.
-func relayOpenAIUpstreamError(w http.ResponseWriter, resp *backend.Response) {
-	defer func() { _ = resp.Body.Close() }()
+func relayOpenAIUpstreamError(w http.ResponseWriter, resp *backend.Response, data []byte) {
 	copyUpstreamRetryAfter(w.Header(), resp.Header)
-	data, _ := readAll(resp.Body, maxErrorRelay)
 	copyUpstreamRequestID(w.Header(), resp.Header)
 	if len(bytes.TrimSpace(data)) > 0 {
 		contentType := resp.Header.Get("Content-Type")

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/denysvitali/llm-proxy/internal/backend"
+	"github.com/denysvitali/llm-proxy/internal/sse"
 )
 
 func TestNativeCompletionUsesCompleteFrames(t *testing.T) {
@@ -39,7 +40,7 @@ func TestNativeCompletionUsesCompleteFrames(t *testing.T) {
 				var output bytes.Buffer
 				flushes := 0
 				reader := &fragmentReader{data: []byte(tt.body), size: size}
-				n, complete, err := pipeSSE(&output, func() { flushes++ }, reader, streamDoneChecker(tt.kind))
+				n, complete, err := sse.Relay(&output, func() { flushes++ }, reader, streamDoneChecker(tt.kind))
 				if !errors.Is(err, io.EOF) || complete != tt.complete || n != int64(len(tt.body)) || output.String() != tt.body || flushes == 0 {
 					t.Fatalf("fragment %d: bytes=%d complete=%v err=%v output=%q flushes=%d", size, n, complete, err, output.String(), flushes)
 				}
@@ -52,7 +53,7 @@ func TestNativeStreamWriteFailureStopsReading(t *testing.T) {
 	failure := errors.New("client gone")
 	for _, writeErr := range []error{nil, failure} {
 		reader := &fragmentReader{data: []byte("data: partial\n\ndata: [DONE]\n\n"), size: 4}
-		n, complete, err := pipeSSE(shortStreamWriter{err: writeErr}, nil, reader, streamDoneChecker(backend.KindOpenAIChat))
+		n, complete, err := sse.Relay(shortStreamWriter{err: writeErr}, nil, reader, streamDoneChecker(backend.KindOpenAIChat))
 		want := writeErr
 		if want == nil {
 			want = io.ErrShortWrite
@@ -65,7 +66,7 @@ func TestNativeStreamWriteFailureStopsReading(t *testing.T) {
 
 func TestNativeStreamOversizeFrame(t *testing.T) {
 	body := "data: " + strings.Repeat("x", 8<<20)
-	_, complete, err := pipeSSE(io.Discard, nil, strings.NewReader(body), streamDoneChecker(backend.KindOpenAIChat))
+	_, complete, err := sse.Relay(io.Discard, nil, strings.NewReader(body), streamDoneChecker(backend.KindOpenAIChat))
 	if err == nil || complete {
 		t.Fatalf("complete=%v err=%v", complete, err)
 	}

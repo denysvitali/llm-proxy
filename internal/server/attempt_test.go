@@ -269,3 +269,31 @@ func TestActivityHandlersEmptyAndUnavailable(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackerReleasesRetryBodiesAndMergesUsage(t *testing.T) {
+	tr := newTracker(newTestStore(t, config.StatsConfig{}), "b", "m")
+	for i, data := range []string{
+		`{"usage":{"input_tokens":12,"output_tokens":1}}`,
+		`{"usage":{"input_tokens":10,"output_tokens":3}}`,
+	} {
+		body := &closeCounter{Reader: strings.NewReader(data)}
+		resp := jsonResponse(http.StatusOK, "")
+		resp.Body = body
+		tr.observeResponse(resp, false)
+		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			_ = resp.Body.Close()
+			tr.finishResponse()
+		} else {
+			tr.done()
+		}
+		if tr.response != nil || body.closes != 1 {
+			t.Fatalf("body %d still held or closed %d times", i, body.closes)
+		}
+	}
+	if tr.rep.Input != 12 || tr.rep.Output != 3 {
+		t.Fatalf("usage = %+v, want per-field maxima", tr.rep)
+	}
+}

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -111,8 +112,8 @@ func TestSnifferDetectsErrorShapedSuccess(t *testing.T) {
 	st := newTestStore(t, config.StatsConfig{})
 	tr := newTracker(st, "venice", "stealth-mock")
 	tr.setUpstreamStatus(http.StatusOK)
-	sn := newSniffer(&nocloseReader{Reader: strings.NewReader(
-		`{"error":{"message":"mock chaos quota exhausted behind a 200","type":"insufficient_credits"}}`)}, tr, false, http.StatusOK)
+	sn := newSniffer(io.NopCloser(strings.NewReader(
+		`{"error":{"message":"mock chaos quota exhausted behind a 200","type":"insufficient_credits"}}`)), tr, false, http.StatusOK)
 	n, _ := sn.Read(make([]byte, 4096))
 	if n == 0 {
 		t.Fatal("sniffer read nothing")

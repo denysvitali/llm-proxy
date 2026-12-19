@@ -603,3 +603,24 @@ func newMsgServerWith(t *testing.T, fb backend.Backend) *Server {
 	t.Helper()
 	return newMsgServer(t, fb, nil)
 }
+
+func TestRetryBudgetBoundsDelay(t *testing.T) {
+	budget := retryBudget{maxBackoff: 4500 * time.Millisecond}
+	for _, tc := range []struct {
+		attempt int
+		after   string
+		want    time.Duration
+	}{
+		{0, "", retryBaseDelay},
+		{0, " 3 ", 3 * time.Second},
+		{1, "1", 2 * retryBaseDelay},
+		{2, "-1", 4 * retryBaseDelay},
+		{2, "invalid", 4 * retryBaseDelay},
+		{0, "9223372036854775807", budget.maxBackoff},
+		{1000, "", budget.maxBackoff},
+	} {
+		if got := budget.delay(tc.attempt, http.Header{"Retry-After": {tc.after}}); got != tc.want {
+			t.Errorf("delay(%d, %q) = %v, want %v", tc.attempt, tc.after, got, tc.want)
+		}
+	}
+}
