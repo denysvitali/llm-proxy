@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -186,10 +187,15 @@ func (r *redisStats) recordToolErrors(ctx context.Context, backend, model string
 const redisStatsReadBatchSize = 128
 
 func (r *redisStats) loadModels(ctx context.Context) (map[string]modelSnapshot, error) {
+	return r.loadScopedModels(ctx, seriesScope{})
+}
+
+func (r *redisStats) loadScopedModels(ctx context.Context, scope seriesScope) (map[string]modelSnapshot, error) {
 	names, err := r.client.SMembers(ctx, r.modelsKey()).Result()
 	if err != nil {
 		return nil, err
 	}
+	names = slices.DeleteFunc(names, func(key string) bool { _, ok := scope.match(key); return !ok })
 	models := make(map[string]modelSnapshot, len(names))
 	for start := 0; start < len(names); start += redisStatsReadBatchSize {
 		batch := names[start:min(start+redisStatsReadBatchSize, len(names))]
@@ -218,12 +224,4 @@ func (r *redisStats) snapshot(ctx context.Context, retentionDays int) ([]ModelSt
 		return nil, err
 	}
 	return summarizeModels(models, retentionDays, time.Now()), nil
-}
-
-func (st *Store) seriesForRedis(ctx context.Context, rng string, now time.Time, backendName, modelName string) (ScopedSeries, error) {
-	models, err := st.redis.loadModels(ctx)
-	if err != nil {
-		return ScopedSeries{}, err
-	}
-	return seriesFromModels(models, rng, now, backendName, modelName, st.cfg.RetentionDays)
 }

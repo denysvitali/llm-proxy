@@ -2,7 +2,9 @@ package stats
 
 import (
 	"context"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,8 +47,8 @@ type Percentiles struct {
 
 // Snapshot aggregates the per-model summary served by /stats and the
 // dashboard, sorted by backend then model. Redis and JSON preserve lifetime
-// counters with retained latency windows; otherwise Prometheus supplies this
-// process's counters and latency observations.
+// counters with retained latency windows; otherwise use process-lifetime
+// counters and Prometheus latency observations.
 func (st *Store) Snapshot() []ModelStat {
 	mode := st.storageMode()
 	if mode == storageShared {
@@ -56,121 +58,84 @@ func (st *Store) Snapshot() []ModelStat {
 			return snapshot
 		}
 	}
-	if mode != storageFile {
-		return st.snapshotFromPrometheus()
+	if mode == storageFile {
+		return st.snapshotFromBuckets()
 	}
-	return st.snapshotFromBuckets()
+	return st.localSnapshot(-1)
 }
 
-func (st *Store) snapshotFromPrometheus() []ModelStat {
-	type row struct {
-		stat               ModelStat
-		ttft, e2e, through *dto.Histogram
-		body200Failures    uint64 // 2xx replies whose body was an error object
-	}
-	rows := map[string]*row{}
+type modelEntry struct {
+	key   string
+	stats *modelStats
+}
 
-	get := func(backendName, model string) *row {
-		key := backendName + "\x00" + model
-		r, ok := rows[key]
-		if !ok {
-			r = &row{}
-			r.stat.Backend = backendName
-			r.stat.Model = model
-			rows[key] = r
-		}
-		return r
+// orderedModels avoids sorting on every dashboard poll and releases the
+// store lock before reading any histograms. Keys are backend NUL model.
+func (st *Store) orderedModels() []modelEntry {
+	st.mu.RLock()
+	entries := st.ordered
+	st.mu.RUnlock()
+	if entries != nil {
+		return entries
 	}
-
-	collectInto := func(vec *prometheus.MetricVec, fn func(labels []string, m *dto.Metric)) {
-		ch := make(chan prometheus.Metric, 64)
-		go func() {
-			vec.Collect(ch)
-			close(ch)
-		}()
-		for m := range ch {
-			dm := &dto.Metric{}
-			if m.Write(dm) != nil || len(dm.Label) < 2 {
-				continue
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.ordered == nil {
+		entries = make([]modelEntry, 0, len(st.models))
+		for key, ms := range st.models {
+			if strings.Contains(key, "\x00") {
+				entries = append(entries, modelEntry{key, ms})
 			}
-			labels := make([]string, len(dm.Label))
-			for i, l := range dm.Label {
-				labels[i] = l.GetValue()
-			}
-			fn(labels, dm)
 		}
+		slices.SortFunc(entries, func(a, b modelEntry) int { return strings.Compare(a.key, b.key) })
+		st.ordered = entries
+	}
+	return st.ordered
+}
+
+// A negative cutoff selects process-lifetime Prometheus histograms. File
+// summaries use retained windows and must expire even without a new write.
+func (st *Store) localSnapshot(cutoff int64) []ModelStat {
+	entries := st.orderedModels()
+	out := make([]ModelStat, 0, len(entries))
+	for _, entry := range entries {
+		ms := entry.stats
+		ms.mu.Lock()
+		if ms.summary == nil || ms.summaryCutoff != cutoff {
+			stat := ms.countersLocked().stat(entry.key)
+			if cutoff >= 0 {
+				agg := newBucketAggregate()
+				for win, b := range ms.buckets {
+					if win >= cutoff {
+						agg.add(*b)
+					}
+				}
+				agg.setPercentiles(&stat)
+			} else {
+				stat.TTFT = metricPercentiles(ms.ttft)
+				stat.E2E = metricPercentiles(ms.e2e)
+				stat.Throughput = metricPercentiles(ms.through)
+			}
+			ms.summary, ms.summaryCutoff = &stat, cutoff
+		}
+		stat := *ms.summary
+		ms.mu.Unlock()
+		stat.StatusCodes = maps.Clone(stat.StatusCodes)
+		out = append(out, stat)
 	}
 
-	collectInto(st.requests.MetricVec, func(labels []string, m *dto.Metric) {
-		v := m.GetCounter().GetValue()
-		r := get(labels[0], labels[1])
-		r.stat.Requests += uint64(v)
-		if strings.HasPrefix(labels[2], "2") {
-			r.stat.Successes += uint64(v)
-		}
-	})
-	collectInto(st.tokens.MetricVec, func(labels []string, m *dto.Metric) {
-		v := uint64(m.GetCounter().GetValue())
-		r := get(labels[0], labels[1])
-		switch labels[2] {
-		case tokenInput:
-			r.stat.InputTokens += v
-		case tokenOutput:
-			r.stat.OutputTokens += v
-		case tokenCacheRead:
-			r.stat.CacheReadTokens += v
-		case tokenCacheWrit:
-			r.stat.CacheWriteTokens += v
-		}
-	})
-	collectInto(st.calls.MetricVec, func(labels []string, m *dto.Metric) {
-		get(labels[0], labels[1]).stat.ToolCalls += uint64(m.GetCounter().GetValue())
-	})
-	collectInto(st.errs.MetricVec, func(labels []string, m *dto.Metric) {
-		get(labels[0], labels[1]).stat.ToolErrors += uint64(m.GetCounter().GetValue())
-	})
-	collectInto(st.statuses.MetricVec, func(labels []string, m *dto.Metric) {
-		v := uint64(m.GetCounter().GetValue())
-		r := get(labels[0], labels[1])
-		if strings.HasPrefix(labels[2], "2") {
-			// Body-failures (HTTP 200 carrying an error object) were recorded
-			// under the same status label as real successes; net them out of
-			// the successes count so uptime stays honest.
-			r.body200Failures += v
-		}
-		if r.stat.StatusCodes == nil {
-			r.stat.StatusCodes = map[string]uint64{}
-		}
-		r.stat.StatusCodes[labels[2]] += uint64(m.GetCounter().GetValue())
-	})
-	hist := func(vec *prometheus.HistogramVec, dst func(*row) **dto.Histogram) {
-		collectInto(vec.MetricVec, func(labels []string, m *dto.Metric) {
-			if hm := m.GetHistogram(); hm != nil {
-				p := dst(get(labels[0], labels[1]))
-				*p = hm
-			}
-		})
-	}
-	hist(st.ttft, func(r *row) **dto.Histogram { return &r.ttft })
-	hist(st.e2e, func(r *row) **dto.Histogram { return &r.e2e })
-	hist(st.through, func(r *row) **dto.Histogram { return &r.through })
-
-	out := make([]ModelStat, 0, len(rows))
-	for _, r := range rows {
-		s := r.stat
-		if s.Successes >= r.body200Failures {
-			s.Successes -= r.body200Failures
-		} else {
-			s.Successes = 0
-		}
-		s.TTFT = percentilesOf(r.ttft)
-		s.E2E = percentilesOf(r.e2e)
-		s.Throughput = percentilesOf(r.through)
-		finishModelStat(&s)
-		out = append(out, s)
-	}
-	sortModelStats(out)
 	return out
+}
+
+func metricPercentiles(h prometheus.Histogram) Percentiles {
+	if h == nil {
+		return Percentiles{}
+	}
+	var m dto.Metric
+	if err := h.Write(&m); err != nil {
+		return Percentiles{}
+	}
+	return percentilesOf(m.Histogram)
 }
 
 func ratio(num, den uint64) float64 {
@@ -201,24 +166,28 @@ func bucketQuantile(q float64, h *dto.Histogram) float64 {
 		return 0
 	}
 	buckets := h.GetBucket()
-	edges := make([]float64, len(buckets))
-	counts := make([]uint64, len(buckets))
-	total := h.GetSampleCount()
-	for i, b := range buckets {
-		edges[i] = b.GetUpperBound()
-		counts[i] = b.GetCumulativeCount()
+	// Preserve the previous implicit-overflow behavior: fall back to the
+	// mean above the last bucket and interpolate within explicit samples.
+	if len(buckets) == 0 {
+		return 0
 	}
-	// If the rank falls beyond the last explicit bucket, the remaining mass
-	// sits in the implicit +Inf bucket: fall back to the mean (HEAD behavior).
-	if q*float64(total) > float64(counts[len(counts)-1]) {
-		return h.GetSampleSum() / float64(total)
+	count := buckets[len(buckets)-1].GetCumulativeCount()
+	if q*float64(h.GetSampleCount()) > float64(count) {
+		return h.GetSampleSum() / float64(h.GetSampleCount())
 	}
-	// Prometheus dto buckets are cumulative; histogramQuantile expects
-	// per-bucket counts.
-	for i := len(counts) - 1; i > 0; i-- {
-		counts[i] -= counts[i-1]
+	rank := q * float64(count)
+	var prev, bound float64
+	for _, b := range buckets {
+		cum, upper := float64(b.GetCumulativeCount()), b.GetUpperBound()
+		if cum >= rank {
+			if math.IsInf(upper, 1) || cum == prev {
+				return bound
+			}
+			return bound + (upper-bound)*((rank-prev)/(cum-prev))
+		}
+		prev, bound = cum, upper
 	}
-	return histogramQuantile(q, edges, counts, h.GetSampleSum())
+	return 0
 }
 
 // histogramQuantile computes q from per-bucket counts (NOT cumulative) and
@@ -276,27 +245,32 @@ func percentilesFromCounts(counts []uint64, edges []float64) Percentiles {
 }
 
 func (st *Store) snapshotFromBuckets() []ModelStat {
-	return summarizeModels(st.snapshotModels(), st.cfg.RetentionDays, time.Now())
+	return st.localSnapshot(retentionCutoff(time.Now(), st.cfg.RetentionDays))
 }
 
 func summarizeModels(models map[string]modelSnapshot, retentionDays int, now time.Time) []ModelStat {
 	out := make([]ModelStat, 0, len(models))
+	cutoff := retentionCutoff(now, retentionDays)
 	for key, model := range models {
-		if stat, ok := summarizeModel(key, model, retentionDays, now); ok {
-			out = append(out, stat)
+		if !strings.Contains(key, "\x00") {
+			continue
 		}
+		stat := model.stat(key)
+		agg := newBucketAggregate()
+		for _, b := range model.Buckets {
+			if b.WindowStart.Unix()/300 >= cutoff {
+				agg.add(b)
+			}
+		}
+		agg.setPercentiles(&stat)
+		out = append(out, stat)
 	}
 	sortModelStats(out)
 	return out
 }
 
-// summarizeModel is shared by JSON/memory and Redis. Lifetime counters remain
-// lifetime totals; retention applies only to the latency observations.
-func summarizeModel(key string, model modelSnapshot, retentionDays int, now time.Time) (ModelStat, bool) {
-	backend, name, ok := strings.Cut(key, "\x00")
-	if !ok {
-		return ModelStat{}, false
-	}
+func (model modelSnapshot) stat(key string) ModelStat {
+	backend, name, _ := strings.Cut(key, "\x00")
 	stat := ModelStat{
 		Backend: backend, Model: name, Requests: model.Requests, Successes: model.Successes,
 		InputTokens: model.TokensIn, OutputTokens: model.TokensOut,
@@ -304,18 +278,15 @@ func summarizeModel(key string, model modelSnapshot, retentionDays int, now time
 		ToolCalls: model.ToolCalls, ToolErrors: model.ToolErrors,
 		StatusCodes: nonEmpty(model.Statuses),
 	}
-	aggregate := newBucketAggregate()
-	cutoff := retentionCutoff(now, retentionDays)
-	for _, b := range model.Buckets {
-		if b.WindowStart.Unix()/300 >= cutoff {
-			aggregate.add(b)
-		}
-	}
+
+	finishModelStat(&stat)
+	return stat
+}
+
+func (aggregate bucketAggregate) setPercentiles(stat *ModelStat) {
 	stat.TTFT = percentilesFromCounts(aggregate.TTFTBuckets, ttftEdges)
 	stat.E2E = percentilesFromCounts(aggregate.E2EBuckets, e2eEdges)
 	stat.Throughput = percentilesFromCounts(aggregate.ThroughputBuckets, tpsEdges)
-	finishModelStat(&stat)
-	return stat, true
 }
 
 func finishModelStat(stat *ModelStat) {

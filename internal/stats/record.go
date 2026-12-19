@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // updatedEvent is the payload-less live-update event: dashboards refetch the
@@ -156,21 +158,22 @@ func (st *Store) recordAttemptMetrics(a Attempt) {
 	if !a.Success {
 		st.statuses.WithLabelValues(a.Backend, a.Model, a.Status).Inc()
 	}
-	if a.TTFT > 0 {
-		st.ttft.WithLabelValues(a.Backend, a.Model).Observe(a.TTFT)
+}
+
+// Observe on the registered metric itself so the dashboard can read its
+// process-lifetime distribution without collecting every metric vector.
+func observe(hist *prometheus.Histogram, vec *prometheus.HistogramVec, a *Attempt, value float64) {
+	if *hist == nil {
+		*hist = vec.WithLabelValues(a.Backend, a.Model).(prometheus.Histogram)
 	}
-	if a.E2E > 0 {
-		st.e2e.WithLabelValues(a.Backend, a.Model).Observe(a.E2E)
-	}
-	if a.Throughput > 0 {
-		st.through.WithLabelValues(a.Backend, a.Model).Observe(a.Throughput)
-	}
+	(*hist).Observe(value)
 }
 
 func (st *Store) recordAttemptMemory(a Attempt) {
 	ms := st.modelFor(a.Backend + "\x00" + a.Model)
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	ms.summary = nil
 	ms.requests++
 	if a.Success {
 		ms.successes++
@@ -196,12 +199,15 @@ func (st *Store) recordAttemptMemory(a Attempt) {
 	b.CacheWrite += uint64(a.Usage.CacheWrite)
 	b.ToolCalls += uint64(a.Usage.ToolCalls)
 	if a.TTFT > 0 {
+		observe(&ms.ttft, st.ttft, &a, a.TTFT)
 		b.TTFTBuckets[histIndex(ttftEdges, a.TTFT)]++
 	}
 	if a.E2E > 0 {
+		observe(&ms.e2e, st.e2e, &a, a.E2E)
 		b.E2EBuckets[histIndex(e2eEdges, a.E2E)]++
 	}
 	if a.Throughput > 0 {
+		observe(&ms.through, st.through, &a, a.Throughput)
 		b.ThroughputBuckets[histIndex(tpsEdges, a.Throughput)]++
 	}
 	st.evictLocked(ms, a.At)

@@ -35,9 +35,10 @@ type Store struct {
 	// notify receives every live-update payload (see Options.Notify).
 	notify func(event []byte)
 
-	mu     sync.RWMutex // protects models
-	models map[string]*modelStats
-	cfg    config.StatsConfig
+	mu      sync.RWMutex // protects models
+	models  map[string]*modelStats
+	ordered []modelEntry // immutable, invalidated when models change
+	cfg     config.StatsConfig
 
 	// recentMu protects the local failure and inspection rings. It retains
 	// the latest upstream
@@ -100,13 +101,13 @@ func New(opts Options) *Store {
 // shutting the Redis client, which leaves the mode unchanged.
 //
 //	configuration                    mode
-//	no redis_url, no persist_file    storageMetricsOnly  (summaries from Prometheus)
+//	no redis_url, no persist_file    storageMetricsOnly  (process counters and histograms)
 //	no redis_url, persist_file       storageFile         (buckets + JSON snapshot)
 //	redis_url, client created        storageShared       (Redis first, local fallback)
 //	redis_url, init failed (sticky)  storageSharedFailed (local stats; activity APIs fail)
 //
 // Reads in storageShared fall back to the local model when Redis errors;
-// since PersistFile is empty there, that fallback is the Prometheus summary.
+// since PersistFile is empty there, that fallback uses process counters and histograms.
 type statsStorageMode uint8
 
 const (
@@ -361,6 +362,10 @@ type modelStats struct {
 	toolErrors uint64
 	buckets    map[int64]*bucket
 	lastEvict  evictionMark
+	// Only changed models need to read their histograms on the next snapshot.
+	ttft, e2e, through prometheus.Histogram
+	summary            *ModelStat
+	summaryCutoff      int64
 }
 
 // evictionMark is the retention-sweep latch of one modelStats: the index of
@@ -407,6 +412,7 @@ func (st *Store) RecordToolErrors(backend, model string, n int64) {
 	ms.mu.Lock()
 	st.errs.WithLabelValues(backend, model).Add(float64(n))
 	now := time.Now()
+	ms.summary = nil
 	ms.toolErrors += uint64(n)
 	b := ms.bucketForLocked(now.Unix() / 300)
 	b.ToolErrors += uint64(n)
@@ -434,6 +440,7 @@ func (st *Store) modelFor(key string) *modelStats {
 	}
 	ms = &modelStats{buckets: map[int64]*bucket{}, statuses: map[string]uint64{}}
 	st.models[key] = ms
+	st.ordered = nil
 	return ms
 }
 

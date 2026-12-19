@@ -68,17 +68,7 @@ func (st *Store) Series(rng string, now time.Time) (SeriesSet, []string, error) 
 // backend and model. Empty selectors mean "all"; this is the shared core for
 // fleet, provider, and model histories.
 func (st *Store) SeriesFor(rng string, now time.Time, backendName, modelName string) (ScopedSeries, error) {
-	if st.storageMode() == storageShared {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if series, err := st.seriesForRedis(ctx, rng, now, backendName, modelName); err == nil {
-			return series, nil
-		}
-	}
-	return seriesFromModels(st.snapshotModels(), rng, now, backendName, modelName, st.cfg.RetentionDays)
-}
-
-func seriesFromModels(models map[string]modelSnapshot, rng string, now time.Time, backendName, modelName string, retentionDays int) (ScopedSeries, error) {
+	scope := seriesScope{backendName, modelName}
 	dur, ok := seriesRangeBuckets[rng]
 	if !ok {
 		return ScopedSeries{}, fmt.Errorf("unknown range %q; supported ranges: 1h, 6h, 24h, 7d", rng)
@@ -94,35 +84,34 @@ func seriesFromModels(models map[string]modelSnapshot, rng string, now time.Time
 	}
 	modelSet := make(map[string]struct{})
 
-	cutoff := retentionCutoff(now, retentionDays)
-	for key, model := range models {
-		rowBackend, rowModel, ok := strings.Cut(key, "\x00")
-		if !ok {
-			continue
+	cutoff := retentionCutoff(now, st.cfg.RetentionDays)
+	// Read only the selected rows. Local buckets are borrowed under their
+	// model lock, so no persistence snapshot, deep copy or sort is needed.
+	add := func(name string, b *bucket) {
+		if b.WindowStart.Unix()/300 < cutoff {
+			return
 		}
-		if (backendName != "" && rowBackend != backendName) ||
-			(modelName != "" && rowModel != modelName) {
-			continue
+		modelSet[name] = struct{}{}
+		if b.WindowStart.Before(start) || !b.WindowStart.Before(end) {
+			return
 		}
-		retained := false
-		for _, b := range model.Buckets {
-			if b.WindowStart.Unix()/300 < cutoff {
-				continue
+		aggs[int(b.WindowStart.Sub(start)/dur)].add(*b)
+	}
+	var shared map[string]modelSnapshot
+	if st.storageMode() == storageShared {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		shared, _ = st.redis.loadScopedModels(ctx, scope)
+		cancel()
+	}
+	if shared != nil {
+		for key, model := range shared {
+			name, _ := scope.match(key)
+			for i := range model.Buckets {
+				add(name, &model.Buckets[i])
 			}
-			retained = true
-			bStart := b.WindowStart
-			if bStart.Before(start) || !bStart.Before(end) {
-				continue
-			}
-			idx := int(bStart.Sub(start) / dur)
-			if idx < 0 || idx >= n {
-				continue
-			}
-			aggs[idx].add(b)
 		}
-		if retained {
-			modelSet[rowModel] = struct{}{}
-		}
+	} else {
+		st.visitSeries(scope, start, end, cutoff, add)
 	}
 
 	scopedModels := make([]string, 0, len(modelSet))
@@ -156,4 +145,48 @@ func seriesFromModels(models map[string]modelSnapshot, rng string, now time.Time
 		series.ThroughputP50 = append(series.ThroughputP50, Point{TS: ts, Value: histogramQuantile(0.5, tpsEdges, a.ThroughputBuckets, 0)})
 	}
 	return ScopedSeries{Series: series, Models: scopedModels}, nil
+}
+
+type seriesScope struct{ backend, model string }
+
+func (s seriesScope) match(key string) (string, bool) {
+	backend, model, ok := strings.Cut(key, "\x00")
+	return model, ok && (s.backend == "" || s.backend == backend) && (s.model == "" || s.model == model)
+}
+
+func (st *Store) visitSeries(scope seriesScope, start, end time.Time, cutoff int64, add func(string, *bucket)) {
+	first := max(cutoff, start.Unix()/300)
+	last := (end.Unix() - 1) / 300
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	for key, ms := range st.models {
+		name, ok := scope.match(key)
+		if !ok {
+			continue
+		}
+		ms.mu.Lock()
+		if int64(len(ms.buckets)) <= last-first+1 {
+			for _, b := range ms.buckets {
+				add(name, b)
+			}
+		} else {
+			found := false
+			for win := first; win <= last; win++ {
+				if b := ms.buckets[win]; b != nil {
+					add(name, b)
+					found = true
+				}
+			}
+			// The model picker includes retained history outside the selected range.
+			if !found {
+				for win, b := range ms.buckets {
+					if win >= cutoff {
+						add(name, b)
+						break
+					}
+				}
+			}
+		}
+		ms.mu.Unlock()
+	}
 }

@@ -134,20 +134,24 @@ func (st *Store) snapshotForPersist() *statsSnapshot {
 	return &statsSnapshot{Version: 1, SavedAt: time.Now().UTC(), Models: st.snapshotModels()}
 }
 
+func (ms *modelStats) countersLocked() modelSnapshot {
+	return modelSnapshot{
+		Requests: ms.requests, Successes: ms.successes,
+		TokensIn: ms.tokensIn, TokensOut: ms.tokensOut,
+		CacheRead: ms.cacheRead, CacheWrite: ms.cacheWrite,
+		ToolCalls: ms.toolCalls, ToolErrors: ms.toolErrors,
+		Statuses: maps.Clone(nonEmpty(ms.statuses)),
+	}
+}
+
 func (st *Store) snapshotModels() map[string]modelSnapshot {
 	models := make(map[string]modelSnapshot)
 	st.mu.RLock()
 	defer st.mu.RUnlock()
 	for key, ms := range st.models {
 		ms.mu.Lock()
-		snapshot := modelSnapshot{
-			Requests: ms.requests, Successes: ms.successes,
-			TokensIn: ms.tokensIn, TokensOut: ms.tokensOut,
-			CacheRead: ms.cacheRead, CacheWrite: ms.cacheWrite,
-			ToolCalls: ms.toolCalls, ToolErrors: ms.toolErrors,
-			Statuses: nonEmpty(maps.Clone(ms.statuses)),
-			Buckets:  make([]bucket, 0, len(ms.buckets)),
-		}
+		snapshot := ms.countersLocked()
+		snapshot.Buckets = make([]bucket, 0, len(ms.buckets))
 		for _, b := range ms.buckets {
 			copied := *b
 			copied.TTFTBuckets = append([]uint64(nil), b.TTFTBuckets...)
@@ -259,6 +263,7 @@ func (st *Store) load(path string) error {
 			m.buckets[win] = &b
 		}
 		st.models[key] = m
+		st.ordered = nil
 	}
 	return nil
 }

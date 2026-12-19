@@ -215,6 +215,7 @@ func TestStatsConcurrentSnapshotsAndRecording(t *testing.T) {
 					t.Error(err)
 				}
 				st.snapshotFromBuckets()
+				st.Snapshot()
 				if _, _, err := st.Series("1h", a.At); err != nil {
 					t.Error(err)
 				}
@@ -452,4 +453,159 @@ func recordStatus(st *Store, backend, model, status string, usage Usage) {
 		At: time.Now(), Backend: backend, Model: model, Status: status,
 		Success: strings.HasPrefix(status, "2"), Usage: usage,
 	})
+}
+
+// Independent parity check against a full scrape of the registered vectors.
+func (st *Store) snapshotFromPrometheus() []ModelStat {
+	type row struct {
+		stat               ModelStat
+		ttft, e2e, through *dto.Histogram
+		body200Failures    uint64 // 2xx replies whose body was an error object
+	}
+	rows := map[string]*row{}
+
+	get := func(backendName, model string) *row {
+		key := backendName + "\x00" + model
+		r, ok := rows[key]
+		if !ok {
+			r = &row{}
+			r.stat.Backend = backendName
+			r.stat.Model = model
+			rows[key] = r
+		}
+		return r
+	}
+
+	collectInto := func(vec *prometheus.MetricVec, fn func(labels []string, m *dto.Metric)) {
+		ch := make(chan prometheus.Metric, 64)
+		go func() {
+			vec.Collect(ch)
+			close(ch)
+		}()
+		for m := range ch {
+			dm := &dto.Metric{}
+			if m.Write(dm) != nil || len(dm.Label) < 2 {
+				continue
+			}
+			labels := make([]string, len(dm.Label))
+			for i, l := range dm.Label {
+				labels[i] = l.GetValue()
+			}
+			fn(labels, dm)
+		}
+	}
+
+	collectInto(st.requests.MetricVec, func(labels []string, m *dto.Metric) {
+		v := m.GetCounter().GetValue()
+		r := get(labels[0], labels[1])
+		r.stat.Requests += uint64(v)
+		if strings.HasPrefix(labels[2], "2") {
+			r.stat.Successes += uint64(v)
+		}
+	})
+	collectInto(st.tokens.MetricVec, func(labels []string, m *dto.Metric) {
+		v := uint64(m.GetCounter().GetValue())
+		r := get(labels[0], labels[1])
+		switch labels[2] {
+		case tokenInput:
+			r.stat.InputTokens += v
+		case tokenOutput:
+			r.stat.OutputTokens += v
+		case tokenCacheRead:
+			r.stat.CacheReadTokens += v
+		case tokenCacheWrit:
+			r.stat.CacheWriteTokens += v
+		}
+	})
+	collectInto(st.calls.MetricVec, func(labels []string, m *dto.Metric) {
+		get(labels[0], labels[1]).stat.ToolCalls += uint64(m.GetCounter().GetValue())
+	})
+	collectInto(st.errs.MetricVec, func(labels []string, m *dto.Metric) {
+		get(labels[0], labels[1]).stat.ToolErrors += uint64(m.GetCounter().GetValue())
+	})
+	collectInto(st.statuses.MetricVec, func(labels []string, m *dto.Metric) {
+		v := uint64(m.GetCounter().GetValue())
+		r := get(labels[0], labels[1])
+		if strings.HasPrefix(labels[2], "2") {
+			// Body-failures (HTTP 200 carrying an error object) were recorded
+			// under the same status label as real successes; net them out of
+			// the successes count so uptime stays honest.
+			r.body200Failures += v
+		}
+		if r.stat.StatusCodes == nil {
+			r.stat.StatusCodes = map[string]uint64{}
+		}
+		r.stat.StatusCodes[labels[2]] += uint64(m.GetCounter().GetValue())
+	})
+	hist := func(vec *prometheus.HistogramVec, dst func(*row) **dto.Histogram) {
+		collectInto(vec.MetricVec, func(labels []string, m *dto.Metric) {
+			if hm := m.GetHistogram(); hm != nil {
+				p := dst(get(labels[0], labels[1]))
+				*p = hm
+			}
+		})
+	}
+	hist(st.ttft, func(r *row) **dto.Histogram { return &r.ttft })
+	hist(st.e2e, func(r *row) **dto.Histogram { return &r.e2e })
+	hist(st.through, func(r *row) **dto.Histogram { return &r.through })
+
+	out := make([]ModelStat, 0, len(rows))
+	for _, r := range rows {
+		s := r.stat
+		if s.Successes >= r.body200Failures {
+			s.Successes -= r.body200Failures
+		} else {
+			s.Successes = 0
+		}
+		s.TTFT = percentilesOf(r.ttft)
+		s.E2E = percentilesOf(r.e2e)
+		s.Throughput = percentilesOf(r.through)
+		finishModelStat(&s)
+		out = append(out, s)
+	}
+	sortModelStats(out)
+	return out
+}
+
+func TestLocalSnapshotRefresh(t *testing.T) {
+	st := newStore(prometheus.NewRegistry(), config.StatsConfig{}, nil)
+	now := time.Now()
+	for _, status := range []string{"503", "200"} {
+		st.RecordAttempt(Attempt{At: now, Backend: "a", Model: "m", Status: status, Success: status == "200", TTFT: .2, E2E: 1, Throughput: 50})
+		got := st.Snapshot()
+		if want := st.snapshotFromPrometheus(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("local %+v, metrics %+v", got, want)
+		}
+		got[0].StatusCodes["503"] = 42
+		got[0].Requests = 42
+		if st.Snapshot()[0].StatusCodes["503"] != 1 || st.Snapshot()[0].Requests == 42 {
+			t.Fatal("caller modified a cached row")
+		}
+	}
+	st.RecordToolErrors("a", "m", 2)
+	st.RecordToolErrors("a", "another", 1)
+	if got := st.Snapshot(); !reflect.DeepEqual(got, st.snapshotFromPrometheus()) {
+		t.Fatalf("stale after tool errors: %+v", got)
+	}
+	win := now.Unix() / 300
+	if st.localSnapshot(win)[1].TTFT.P50 == 0 || st.localSnapshot(win + 1)[1].TTFT.P50 != 0 {
+		t.Fatal("latency retention did not advance")
+	}
+}
+
+func TestSeriesRetainedOutsideQuery(t *testing.T) {
+	st := newStore(prometheus.NewRegistry(), config.StatsConfig{RetentionDays: 7}, nil)
+	now := time.Now()
+	for i := range 50 {
+		st.RecordAttempt(Attempt{At: now.Add(-24*time.Hour + time.Duration(i)*5*time.Minute), Backend: "a", Model: "m", Status: "200", Success: true})
+	}
+	series, models, err := st.Series("1h", now)
+	if err != nil || !reflect.DeepEqual(models, []string{"m"}) {
+		t.Fatalf("models=%v err=%v", models, err)
+	}
+	for _, point := range series.Requests {
+		if point.Value != 0 {
+			t.Fatal("counted out-of-range request")
+		}
+	}
 }
