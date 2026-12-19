@@ -46,15 +46,15 @@ type responseRelay struct {
 
 // Commit metadata only for the attempt whose bytes reach the client.
 // In particular a discarded Codex turn must not affect later routing.
-func (r *responseRelay) commitNative(resp *backend.Response, defaultType string) {
-	header := r.w.Header()
+func commitNative(w http.ResponseWriter, resp *backend.Response, defaultType string) {
+	header := w.Header()
 	copyCodexResponseHeaders(header, resp.Header)
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
 		contentType = defaultType
 	}
 	header.Set("Content-Type", contentType)
-	r.w.WriteHeader(resp.Status)
+	w.WriteHeader(resp.Status)
 }
 
 const maxBufferedResponse = 16 << 20
@@ -86,7 +86,7 @@ func (r *responseRelay) nativeJSON(resp *backend.Response, data []byte) exchange
 	if upstreamErr := errorShapedBody(data); upstreamErr != nil {
 		return r.upstreamFailure(upstreamErr)
 	}
-	r.commitNative(resp, "application/json")
+	commitNative(r.w, resp, "application/json")
 	n, err := r.w.Write(data)
 	if err == nil && n < len(data) {
 		err = io.ErrShortWrite

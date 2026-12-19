@@ -126,23 +126,23 @@ func (g *gatedWriter) Write(payload []byte) (int, error) {
 	return n, err
 }
 
-// stream gives each attempt its own gate and translator. Flushing before
-// the first non-empty write must not commit headers and prevent a retry.
-func (r *responseRelay) stream(resp *backend.Response) (exchangeResult, error) {
+// streamGate captures only the writer and response metadata needed to
+// commit headers. An early flush leaves the gate open for retries.
+func streamGate(w http.ResponseWriter, resp *backend.Response, native bool) (*gatedWriter, func()) {
 	gate := &gatedWriter{open: func() io.Writer {
-		if r.wire.native {
-			r.commitNative(resp, "text/event-stream")
+		if native {
+			commitNative(w, resp, "text/event-stream")
 		} else {
-			header := r.w.Header()
+			header := w.Header()
 			header.Set("Content-Type", "text/event-stream")
 			header.Set("Cache-Control", "no-cache")
 			header.Set("X-Accel-Buffering", "no")
-			r.w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusOK)
 		}
-		return r.w
+		return w
 	}}
 	var flush func()
-	if flusher, ok := r.w.(http.Flusher); ok {
+	if flusher, ok := w.(http.Flusher); ok {
 		flush = func() {
 			if gate.committed() {
 				flusher.Flush()
@@ -150,6 +150,11 @@ func (r *responseRelay) stream(resp *backend.Response) (exchangeResult, error) {
 		}
 	}
 
+	return gate, flush
+}
+
+func (r *responseRelay) stream(resp *backend.Response) (exchangeResult, error) {
+	gate, flush := streamGate(r.w, resp, r.wire.native)
 	var writer streamTranslator
 	var err error
 	if r.wire.native {
