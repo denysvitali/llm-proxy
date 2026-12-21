@@ -22,6 +22,7 @@ import { PageHeader } from '../components/PageHeader'
 import { EmptyState } from '../components/EmptyState'
 import { providerSegments, healthState } from '../lib/stats'
 import ProviderCard from '../components/catalog/ProviderCard'
+import { useProviderUsage } from '../components/catalog/providerUsage'
 import { CatalogSummary } from '../components/catalog/CatalogSummary'
 import { emptyProviderUsage, indexProviderRouteCounts, indexProviderUsage, statsStateOf, type StatsState } from '../components/catalog/providerData'
 import { Fade } from '../App'
@@ -32,15 +33,8 @@ const ProviderDetail = lazy(() => import('../components/catalog/ProviderDetail')
 export default function ProvidersPage() {
   const overview = useQuery(dashboardQueries.overview())
   const stats = useQuery(dashboardQueries.stats())
-  const grokUsage = useQuery(dashboardQueries.grokUsage(overview.data?.grokUsage.configured ?? false))
-  const minimaxEnabled = overview.data?.minimaxUsage?.configured ?? false
-  const minimaxUsage = useQuery(dashboardQueries.minimaxUsage(minimaxEnabled))
-  const openDesignEnabled = overview.data?.openDesignUsage?.configured ?? false
-  const openDesignUsage = useQuery(dashboardQueries.openDesignUsage(openDesignEnabled))
-  const zaiEnabled = overview.data?.zaiUsage?.configured ?? false
-  const zaiUsage = useQuery(dashboardQueries.zaiUsage(zaiEnabled))
-  const minimaxTokenPlanEnabled = overview.data?.minimaxTokenPlanUsage?.configured ?? false
-  const minimaxTokenPlanUsage = useQuery(dashboardQueries.minimaxTokenPlanUsage(minimaxTokenPlanEnabled))
+  const usage = useProviderUsage(overview.data)
+  const usageByBackend = useMemo(() => new Map(usage.map((view) => [view.backend, view])), [usage])
   const palette = useChartPalette()
   const mobile = useMediaQuery('(max-width: 48em)') ?? false
   const [search, setSearch] = useState('')
@@ -225,17 +219,7 @@ export default function ProvidersPage() {
                     routeCount={routeCounts.get(backend.name) ?? 0}
                     segments={segments.get(backend.name) ?? []}
                     statsState={statsState}
-                    grokUsage={backend.name === 'grok' ? grokUsage.data : undefined}
-                    minimaxUsageQuery={
-                      backend.name === 'minimax-code' && minimaxEnabled ? minimaxUsage : undefined
-                    }
-                    openDesignUsageQuery={
-                      backend.name === 'opendesign' && openDesignEnabled ? openDesignUsage : undefined
-                    }
-                    zaiUsageQuery={backend.name === 'zai' && zaiEnabled ? zaiUsage : undefined}
-                    minimaxTokenPlanUsageQuery={
-                      backend.name === 'minimax-token-plan' && minimaxTokenPlanEnabled ? minimaxTokenPlanUsage : undefined
-                    }
+                    usage={usageByBackend.get(backend.name)?.strip}
                     onInspect={() => setSelectedName(backend.name)}
                   />
                 ))}
@@ -283,17 +267,7 @@ export default function ProvidersPage() {
               models={selected.models}
               aggregate={selected.aggregate}
               statsState={statsState}
-              grokUsage={selected.backend.name === 'grok' ? grokUsage.data : undefined}
-              minimaxUsageQuery={
-                selected.backend.name === 'minimax-code' && minimaxEnabled ? minimaxUsage : undefined
-              }
-              openDesignUsageQuery={
-                selected.backend.name === 'opendesign' && openDesignEnabled ? openDesignUsage : undefined
-              }
-              zaiUsageQuery={selected.backend.name === 'zai' && zaiEnabled ? zaiUsage : undefined}
-              minimaxTokenPlanUsageQuery={
-                selected.backend.name === 'minimax-token-plan' && minimaxTokenPlanEnabled ? minimaxTokenPlanUsage : undefined
-              }
+              usage={usageByBackend.get(selected.backend.name)?.detail}
               series={history.data?.series}
               seriesLoading={history.isPending}
               seriesError={history.error?.message}

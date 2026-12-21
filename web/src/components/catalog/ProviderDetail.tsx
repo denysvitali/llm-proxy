@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Alert,
   Badge,
@@ -13,15 +13,9 @@ import {
   Text,
   Title,
 } from '@mantine/core'
-import type { UseQueryResult } from '@tanstack/react-query'
-import type { GrokUsage, MiniMaxTokenPlanUsage, MiniMaxUsage, ModelStat, OpenDesignUsage, OverviewBackend, StatsSeries, ZaiUsage } from '../../api'
+import type { ModelStat, OverviewBackend, StatsSeries } from '../../api'
 import { fmtInt, fmtSec, fmtTps } from '../../format'
 import { healthState } from '../../lib/stats'
-import GrokUsageCompact from '../GrokUsageCompact'
-import MiniMaxUsageCard from '../MiniMaxUsageCard'
-import OpenDesignUsageCard from '../OpenDesignUsageCard'
-import ZaiUsageCard from '../ZaiUsageCard'
-import MiniMaxTokenPlanUsageCard from '../MiniMaxTokenPlanUsageCard'
 import UptimeBadge from '../UptimeBadge'
 import { TimeRangeControl } from '../TimeRangeControl'
 import { HistoryBarChart, HistoryLineChart, historyData, historyFormatters } from '../HistoryCharts'
@@ -84,11 +78,7 @@ export default function ProviderDetail({
   models,
   aggregate,
   statsState,
-  grokUsage,
-  minimaxUsageQuery,
-  openDesignUsageQuery,
-  zaiUsageQuery,
-  minimaxTokenPlanUsageQuery,
+  usage,
   series,
   seriesLoading,
   seriesError,
@@ -100,11 +90,8 @@ export default function ProviderDetail({
   models: ModelStat[]
   aggregate: ProviderAggregate
   statsState: StatsState
-  grokUsage?: GrokUsage
-  minimaxUsageQuery?: UseQueryResult<MiniMaxUsage, Error>
-  openDesignUsageQuery?: UseQueryResult<OpenDesignUsage, Error>
-  zaiUsageQuery?: UseQueryResult<ZaiUsage, Error>
-  minimaxTokenPlanUsageQuery?: UseQueryResult<MiniMaxTokenPlanUsage, Error>
+  // usage is the provider's account-usage view, if it has one.
+  usage?: ReactNode
   series?: StatsSeries
   seriesLoading?: boolean
   seriesError?: string
@@ -207,15 +194,7 @@ export default function ProviderDetail({
           </section>
         )}
 
-        {(minimaxUsageQuery || openDesignUsageQuery || zaiUsageQuery || minimaxTokenPlanUsageQuery || (backend.name === 'grok' && grokUsage)) && (
-          <div className="catalog-detail-usage">
-            {minimaxUsageQuery && <MiniMaxUsageCard query={minimaxUsageQuery} />}
-            {openDesignUsageQuery && <OpenDesignUsageCard query={openDesignUsageQuery} />}
-            {zaiUsageQuery && <ZaiUsageCard query={zaiUsageQuery} />}
-            {minimaxTokenPlanUsageQuery && <MiniMaxTokenPlanUsageCard query={minimaxTokenPlanUsageQuery} />}
-            {backend.name === 'grok' && grokUsage && <GrokUsageCompact usage={grokUsage} />}
-          </div>
-        )}
+        {usage && <div className="catalog-detail-usage">{usage}</div>}
 
         <section className="catalog-detail-section" aria-labelledby="provider-traffic-heading">
           <Title order={3} id="provider-traffic-heading" className="catalog-detail-label">

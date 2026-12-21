@@ -4,6 +4,7 @@
 package server
 
 import (
+	deepseekbackend "github.com/denysvitali/llm-proxy/internal/backend/deepseek"
 	mtpbackend "github.com/denysvitali/llm-proxy/internal/backend/minimaxtokenplan"
 	zaibackend "github.com/denysvitali/llm-proxy/internal/backend/zai"
 	"net/http"
@@ -36,6 +37,7 @@ type Server struct {
 	// API-key plan usage caches; nil when the backend has no API key.
 	zaiUsage              *apiKeyUsageCache[zaibackend.Usage]
 	minimaxTokenPlanUsage *apiKeyUsageCache[mtpbackend.Usage]
+	deepseekUsage         *apiKeyUsageCache[deepseekbackend.Usage]
 }
 
 // Dependencies names the components required to assemble a Server. Backends
@@ -88,8 +90,9 @@ func NewWithDependencies(deps Dependencies) *Server {
 		zcodeUsageCache:       newZcodeUsageCache(deps.Accounts.ZCode),
 		minimaxUsage:          newMiniMaxUsageCache(deps.Accounts.MiniMaxCode),
 		openDesignUsage:       newOpenDesignUsageCache(cfg.Backends),
-		zaiUsage:              newZaiUsageCache(cfg.Backends),
-		minimaxTokenPlanUsage: newMiniMaxTokenPlanUsageCache(cfg.Backends),
+		zaiUsage:              newAPIKeyUsageCache[zaibackend.Usage](cfg.Backends, "zai", zaibackend.New),
+		minimaxTokenPlanUsage: newAPIKeyUsageCache[mtpbackend.Usage](cfg.Backends, "minimax-token-plan", mtpbackend.New),
+		deepseekUsage:         newAPIKeyUsageCache[deepseekbackend.Usage](cfg.Backends, "deepseek", deepseekbackend.New),
 	}
 }
 
@@ -114,8 +117,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/updates/ws", s.handleUpdatesWebSocket)
 	mux.HandleFunc("GET /api/updates/sse", s.handleUpdatesSSE)
 	mux.HandleFunc("GET /api/opendesign/usage", s.handleOpenDesignUsage)
-	mux.HandleFunc("GET /api/zai/usage", s.handleZaiUsage)
-	mux.HandleFunc("GET /api/minimax-token-plan/usage", s.handleMiniMaxTokenPlanUsage)
+	for pattern, handler := range s.apiKeyUsageRoutes() {
+		mux.HandleFunc(pattern, handler)
+	}
 	for _, provider := range s.accountProviders {
 		provider.registerRoutes(s, mux)
 	}

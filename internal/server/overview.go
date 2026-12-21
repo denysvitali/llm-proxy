@@ -127,6 +127,7 @@ type overviewPage struct {
 	OpenDesign            usageMetadata     `json:"openDesignUsage"`
 	ZaiUsage              usageMetadata     `json:"zaiUsage"`
 	MiniMaxTokenPlanUsage usageMetadata     `json:"minimaxTokenPlanUsage"`
+	DeepSeekUsage         usageMetadata     `json:"deepseekUsage"`
 	HasDefault            bool              `json:"hasDefault"`
 	DefaultRoute          overviewRoute     `json:"defaultRoute"`
 	ExampleModel          string            `json:"exampleModel"`
@@ -193,6 +194,7 @@ func (s *Server) buildOverviewPage(r *http.Request) overviewPage {
 	page.OpenDesign = s.openDesignUsageMetadata()
 	page.ZaiUsage = s.zaiUsage.metadata()
 	page.MiniMaxTokenPlanUsage = s.minimaxTokenPlanUsage.metadata()
+	page.DeepSeekUsage = s.deepseekUsage.metadata()
 	page.ExampleModel = exampleModel(page.Backends)
 
 	for _, name := range s.sortedRoutes() {

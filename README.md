@@ -85,6 +85,11 @@ reasoning items carry their text as a summary, which Codex replays and the
 proxy returns as `reasoning_content` (see
 [Instruction and native-history fidelity](#instruction-and-native-history-fidelity)).
 
+The dashboard shows the account balance from DeepSeek's `GET /user/balance`
+(total, topped-up, and granted amounts per currency, flagged when it can no
+longer pay for calls); `GET /api/deepseek/usage` serves it as JSON, cached for
+a minute.
+
 ### Paper Instruments
 
 [Paper Instruments](https://docs.paperinstruments.com/docs/ultramarine) serves
@@ -1502,6 +1507,7 @@ Clients present the key either as `Authorization: Bearer llx_...` or as
 | GET    | `/api/zcode/balance`          | Alias of `/api/zcode/quota` |
 | GET    | `/api/zai/usage`              | Z.ai GLM Coding Plan quota windows |
 | GET    | `/api/minimax-token-plan/usage` | MiniMax Token Plan 5-hour, weekly, and video quota |
+| GET    | `/api/deepseek/usage`         | DeepSeek account balance |
 | GET    | `/api/updates/ws`             | WebSocket stream of stats-change events for the dashboard |
 | GET    | `/api/updates/sse`             | Server-Sent-Events twin of the WebSocket, for transports that cannot upgrade |
 | GET/POST | `/login`                    | Web-only xAI account sign-in for Grok |

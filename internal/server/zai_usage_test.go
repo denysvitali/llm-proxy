@@ -72,7 +72,7 @@ func TestZaiUsageCacheConfig(t *testing.T) {
 		{"disabled", config.BackendConfig{Type: "zai", APIKeyEnv: "ZAI_TEST_KEY", Enabled: &disabled}, false},
 		{"other backend", config.BackendConfig{Type: "venice", APIKeyEnv: "ZAI_TEST_KEY"}, false},
 	} {
-		if got := newZaiUsageCache([]config.BackendConfig{tc.cfg}) != nil; got != tc.want {
+		if got := newAPIKeyUsageCache[zaibackend.Usage]([]config.BackendConfig{tc.cfg}, "zai", zaibackend.New) != nil; got != tc.want {
 			t.Errorf("%s: configured = %v, want %v", tc.name, got, tc.want)
 		}
 	}

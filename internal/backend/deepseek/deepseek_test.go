@@ -70,23 +70,48 @@ func TestSendRejectsWithoutKeyOrUnsupportedKind(t *testing.T) {
 	}
 }
 
-func TestModels(t *testing.T) {
-	status := http.StatusOK
+// fakeAPI serves body at path with the current *status, checking the key.
+func fakeAPI(t *testing.T, path string, status *int, body string) *Client {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/models" || r.Header.Get("Authorization") != "Bearer secret" {
+		if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer secret" {
 			t.Errorf("got %s auth=%q", r.URL.Path, r.Header.Get("Authorization"))
 		}
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"}]}`)
+		w.WriteHeader(*status)
+		_, _ = io.WriteString(w, body)
 	}))
-	defer server.Close()
-	models, err := New(server.URL, "secret").Models(context.Background())
+	t.Cleanup(server.Close)
+	return New(server.URL, "secret")
+}
+
+func TestModels(t *testing.T) {
+	status := http.StatusOK
+	client := fakeAPI(t, "/models", &status, `{"object":"list","data":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"}]}`)
+	models, err := client.Models(context.Background())
 	if err != nil || !reflect.DeepEqual(models, []string{"deepseek-flash", "deepseek-v4-pro"}) {
 		t.Fatalf("models=%v err=%v", models, err)
 	}
 	status = http.StatusUnauthorized
 	var httpErr *HTTPError
-	if _, err := New(server.URL, "secret").Models(context.Background()); !errors.As(err, &httpErr) || httpErr.Status != status {
+	if _, err := client.Models(context.Background()); !errors.As(err, &httpErr) || httpErr.Status != status {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	status := http.StatusOK
+	client := fakeAPI(t, "/user/balance", &status, `{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"110.00","granted_balance":"10.00","topped_up_balance":"100.00"}]}`)
+	usage, err := client.Usage(context.Background())
+	want := []Balance{{Currency: "USD", Total: "110.00", Granted: "10.00", ToppedUp: "100.00"}}
+	if err != nil || !usage.Available || !reflect.DeepEqual(usage.Balances, want) || usage.FetchedAt.IsZero() {
+		t.Fatalf("usage=%+v err=%v", usage, err)
+	}
+	status = http.StatusUnauthorized
+	if _, err := client.Usage(context.Background()); !errors.Is(err, ErrUsageUnauthorized) {
+		t.Fatalf("err=%v", err)
+	}
+	status = http.StatusInternalServerError
+	if _, err := client.Usage(context.Background()); err == nil || errors.Is(err, ErrUsageUnauthorized) {
 		t.Fatalf("err=%v", err)
 	}
 }

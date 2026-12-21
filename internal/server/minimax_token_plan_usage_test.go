@@ -10,7 +10,6 @@ import (
 
 	"github.com/denysvitali/llm-proxy/internal/backend/minimaxcode"
 	mtpbackend "github.com/denysvitali/llm-proxy/internal/backend/minimaxtokenplan"
-	"github.com/denysvitali/llm-proxy/internal/config"
 )
 
 func TestMiniMaxTokenPlanUsageEndpoint(t *testing.T) {
@@ -44,15 +43,5 @@ func TestMiniMaxTokenPlanUsageEndpoint(t *testing.T) {
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
 	if !strings.Contains(rec.Body.String(), `"minimaxTokenPlanUsage":{"configured":true,"available":true}`) {
 		t.Errorf("overview missing usage metadata: %s", rec.Body.String())
-	}
-}
-
-func TestMiniMaxTokenPlanUsageCacheConfig(t *testing.T) {
-	t.Setenv("MTP_TEST_KEY", "k")
-	if newMiniMaxTokenPlanUsageCache([]config.BackendConfig{{Type: "minimax-token-plan", APIKeyEnv: "MTP_TEST_KEY"}}) == nil {
-		t.Error("configured backend has no usage cache")
-	}
-	if newMiniMaxTokenPlanUsageCache([]config.BackendConfig{{Type: "minimax-code"}}) != nil {
-		t.Error("account backend got an API-key usage cache")
 	}
 }

@@ -241,6 +241,7 @@ export interface Overview {
   openDesignUsage?: GrokUsageMetadata
   zaiUsage?: GrokUsageMetadata
   minimaxTokenPlanUsage?: GrokUsageMetadata
+  deepseekUsage?: GrokUsageMetadata
   hasDefault: boolean
   defaultRoute: OverviewRoute
   exampleModel: string
@@ -438,6 +439,24 @@ export interface MiniMaxTokenPlanUsage {
 
 export async function fetchMiniMaxTokenPlanUsage(signal?: AbortSignal): Promise<MiniMaxTokenPlanUsage> {
   return getJSON<MiniMaxTokenPlanUsage>('/api/minimax-token-plan/usage', 'GET', signal)
+}
+
+export interface DeepSeekBalance {
+  currency: string
+  total: string
+  granted: string
+  toppedUp: string
+}
+
+export interface DeepSeekUsage {
+  available: boolean
+  balances: DeepSeekBalance[]
+  fetchedAt: string
+}
+
+export async function fetchDeepSeekUsage(signal?: AbortSignal): Promise<DeepSeekUsage> {
+  const usage = await getJSON<DeepSeekUsage>('/api/deepseek/usage', 'GET', signal)
+  return { ...usage, balances: usage.balances ?? [] }
 }
 
 export interface MiniMaxCheckinResult {

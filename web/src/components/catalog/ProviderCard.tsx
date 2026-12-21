@@ -1,16 +1,10 @@
-import type { UseQueryResult } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { Badge, Box, Button, Card, Group, Text, Tooltip } from '@mantine/core'
 import { IconChevronRight } from '@tabler/icons-react'
-import type { GrokUsage, MiniMaxTokenPlanUsage, MiniMaxUsage, OpenDesignUsage, OverviewBackend, ZaiUsage } from '../../api'
+import type { OverviewBackend } from '../../api'
 import { fmtInt, plural } from '../../format'
 import UptimeBadge from '../UptimeBadge'
-import { MiniMaxUsageCompact } from '../MiniMaxUsageCard'
-import { OpenDesignUsageCompact } from '../OpenDesignUsageCard'
-import { ZaiUsageCompact } from '../ZaiUsageCard'
-import { MiniMaxTokenPlanUsageCompact } from '../MiniMaxTokenPlanUsageCard'
 import TokenMixBar from '../TokenMixBar'
-import UsageMeter from '../UsageMeter'
-import { periodTypeLabel, usagePercent } from '../usageFormatting'
 import { pct, type ProviderAggregate, type StatsState } from './providerData'
 import { StatusDot } from './ProviderStatus'
 
@@ -27,11 +21,7 @@ export default function ProviderCard({
   segments,
   routeCount,
   statsState,
-  grokUsage,
-  minimaxUsageQuery,
-  openDesignUsageQuery,
-  zaiUsageQuery,
-  minimaxTokenPlanUsageQuery,
+  usage,
   onInspect,
 }: {
   backend: OverviewBackend
@@ -39,11 +29,8 @@ export default function ProviderCard({
   segments: Parameters<typeof TokenMixBar>[0]['segments']
   routeCount: number
   statsState: StatsState
-  grokUsage?: GrokUsage
-  minimaxUsageQuery?: UseQueryResult<MiniMaxUsage, Error>
-  openDesignUsageQuery?: UseQueryResult<OpenDesignUsage, Error>
-  zaiUsageQuery?: UseQueryResult<ZaiUsage, Error>
-  minimaxTokenPlanUsageQuery?: UseQueryResult<MiniMaxTokenPlanUsage, Error>
+  // usage is the provider's compact account-usage strip, if it has one.
+  usage?: ReactNode
   onInspect: () => void
 }) {
   const ready = statsState === 'ready'
@@ -132,43 +119,7 @@ export default function ProviderCard({
           </div>
         )}
 
-        {(grokUsage || minimaxUsageQuery || openDesignUsageQuery || zaiUsageQuery || minimaxTokenPlanUsageQuery) && (
-          <div className="catalog-provider-usage">
-            {grokUsage && <GrokUsageLine usage={grokUsage} />}
-            {minimaxUsageQuery &&
-              (minimaxUsageQuery.data ? (
-                <MiniMaxUsageCompact usage={minimaxUsageQuery.data} />
-              ) : (
-                <Text size="xs" c="dimmed">
-                  {minimaxUsageQuery.isPending ? 'Loading MiniMax account…' : 'Usage unavailable'}
-                </Text>
-              ))}
-            {openDesignUsageQuery &&
-              (openDesignUsageQuery.data ? (
-                <OpenDesignUsageCompact usage={openDesignUsageQuery.data} />
-              ) : (
-                <Text size="xs" c="dimmed">
-                  {openDesignUsageQuery.isPending ? 'Loading Open Design plan…' : 'Usage unavailable'}
-                </Text>
-              ))}
-            {zaiUsageQuery &&
-              (zaiUsageQuery.data ? (
-                <ZaiUsageCompact usage={zaiUsageQuery.data} />
-              ) : (
-                <Text size="xs" c="dimmed">
-                  {zaiUsageQuery.isPending ? 'Loading Z.ai plan…' : 'Usage unavailable'}
-                </Text>
-              ))}
-            {minimaxTokenPlanUsageQuery &&
-              (minimaxTokenPlanUsageQuery.data ? (
-                <MiniMaxTokenPlanUsageCompact usage={minimaxTokenPlanUsageQuery.data} />
-              ) : (
-                <Text size="xs" c="dimmed">
-                  {minimaxTokenPlanUsageQuery.isPending ? 'Loading MiniMax Token Plan…' : 'Usage unavailable'}
-                </Text>
-              ))}
-          </div>
-        )}
+        {usage && <div className="catalog-provider-usage">{usage}</div>}
 
         <div className="catalog-provider-footer">
           <Button
@@ -184,29 +135,6 @@ export default function ProviderCard({
         </div>
       </div>
     </Card>
-  )
-}
-
-// One line of subscription usage: tier + period, percentage, hairline meter.
-// The date range lives in the provider drawer, not in a grid card.
-function GrokUsageLine({ usage }: { usage: GrokUsage }) {
-  const percent = usagePercent(usage)
-  const period = periodTypeLabel(usage.periodType)
-  return (
-    <div className="catalog-usage-line">
-      <div className="catalog-usage-line-head">
-        <Text size="xs" c="dimmed" className="catalog-usage-line-label">
-          {usage.subscriptionTier || 'Grok'}
-          {period ? ` · ${period}` : ''}
-        </Text>
-        <Text size="xs" fw={600} className="tabular">
-          {percent === null ? 'unavailable' : `${percent.toFixed(1)}% used`}
-        </Text>
-      </div>
-      {percent !== null && (
-        <UsageMeter percent={percent} compact label={`${usage.subscriptionTier || 'Grok'} subscription quota used`} />
-      )}
-    </div>
   )
 }
 
