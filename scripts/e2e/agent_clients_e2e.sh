@@ -23,7 +23,9 @@ cleanup() {
   [ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null || true
   [ -n "$MOCK_PID" ] && kill "$MOCK_PID" 2>/dev/null || true
   if [ "${KEEP_AGENT_E2E_WORK:-0}" != "1" ]; then
-    rm -rf "$WORK"
+    # Codex leaves detached git helpers writing under its home; retry once
+    # and never let a cleanup race fail an otherwise passing run.
+    rm -rf "$WORK" 2>/dev/null || { sleep 1; rm -rf "$WORK" || true; }
   else
     echo "E2E artifacts kept in $WORK"
   fi
