@@ -26,6 +26,7 @@ not upstream API keys.
 | `opendesign` | [Open Design Cloud](https://open-design.ai/help/cloud-api/) | Chat Completions, Responses | Native forwarding for both; Anthropic Messages clients are translated to Chat Completions (Open Design's own Messages endpoint is unreliable); live per-account model catalog. |
 | `mistral-vibe` (`mistral` also supported) | [Mistral Vibe](https://docs.mistral.ai/vibe/code/cli/api-keys-profiles) | Chat Completions | Mistral API keys, live chat-model catalog; Messages and Responses clients use translation. `mistral-vibe` stamps `metadata.call_source="vibe_code"` so usage meters against the Vibe Code allowance. |
 | `paperinstruments` | [Paper Instruments](https://docs.paperinstruments.com/docs/ultramarine) | Anthropic Messages, Chat Completions, Responses | Native forwarding for all three APIs (`https://api.paperinstruments.com/v1`, `pi_live_` keys); live catalog with `ultramarine-1-flash`. See [Paper Instruments](#paper-instruments). |
+| `deepseek` | [DeepSeek](https://api-docs.deepseek.com/) | Anthropic Messages, Chat Completions | API key; live catalog (`deepseek-flash`, `deepseek-v4-pro`). Responses clients use the Chat translation path. See [DeepSeek](#deepseek). |
 | `apodex`   | [Apodex](https://platform.apodex.ai/docs) | Anthropic Messages, Chat Completions | Responses clients use the Chat translation path because Apodex's `/responses` compatibility is insufficient for Codex history. See [Apodex](#apodex) for the model tiers and their limits. |
 | `opencode-zen` (`opencode` also supported) | [OpenCode Zen](https://opencode.ai/docs/zen/) | Model-specific: Anthropic Messages, Chat Completions, or Responses | The proxy selects Zen's documented endpoint per model and translates other client APIs. |
 | `opencode-go` | [OpenCode Go](https://opencode.ai/docs/go/) | Model-specific: Anthropic Messages, Chat Completions, or Responses | Model IDs use the `opencode-go/<id>` qualified form; the proxy selects Go's documented endpoint per model. |
@@ -63,6 +64,26 @@ The proxy fetches the live `GET /v1/models` catalog. The available model IDs
 include `abliterated-model`, `abliterated-model-large-v2`, and
 `abliterated-model-large`; use a qualified route such as
 `abliteration/abliterated-model` to pin this backend.
+
+### DeepSeek
+
+[DeepSeek](https://api-docs.deepseek.com/) serves Chat Completions at
+`https://api.deepseek.com` and Anthropic Messages under `/anthropic`; both pass
+through natively and Responses clients (Codex) are translated to Chat:
+
+```yaml
+backends:
+  - type: deepseek
+    api_key_env: DEEPSEEK_API_KEY
+```
+
+`base_url` is the API root (no `/v1`); the proxy appends `/chat/completions`,
+`/anthropic/v1/messages`, and `/models`. DeepSeek thinks by default and, when a
+request carries tools, rejects history whose assistant turns lack their
+`reasoning_content`. Translated Codex history satisfies this because streamed
+reasoning items carry their text as a summary, which Codex replays and the
+proxy returns as `reasoning_content` (see
+[Instruction and native-history fidelity](#instruction-and-native-history-fidelity)).
 
 ### Paper Instruments
 
@@ -956,6 +977,15 @@ a non-empty array of supported text parts with a string `text` field; unsupporte
 part fields are rejected rather than discarded. Native routes do not impose
 these cross-wire instruction restrictions.
 
+Replayed Responses reasoning items become `reasoning_content` on the next
+assistant Chat message (reasoning text wins over its summary; encrypted content
+is dropped), and an assistant message with the calls that directly follow it
+forms one Chat turn, as thinking models such as DeepSeek require in tool loops.
+Translated Responses streams therefore emit a finished reasoning item's text as
+both `reasoning_text` content and a `summary_text` summary, because Codex
+replays only the summary. Messages routes do not carry this unsigned reasoning,
+and Mistral strips `reasoning_content`, which its API rejects.
+
 Shared native Responses normalization preserves instruction order,
 `additional_tools`, and missing/null tool outputs. Its only history rewrite is
 removing an explicitly null `content` field from reasoning items for upstream
@@ -1372,7 +1402,7 @@ non-loopback listener; intentional loopback-only operation remains supported.
 | `minimax_code_auth_file`     | `LLM_PROXY_MINIMAX_CODE_AUTH_FILE` | `~/.config/llm-proxy/minimax-code-auth.json` | MiniMax Code session created by device-code sign-in. |
 | `minimax_code_auto_checkin` | `LLM_PROXY_MINIMAX_CODE_AUTO_CHECKIN` | `true` | Automatically claim eligible MiniMax daily rewards at startup and on hourly checks. |
 | —                            | `LLM_PROXY_ZCODE_CAPTCHA_SOLVER_URL` | empty | Optional internal endpoint that returns a fresh one-use ZCode CAPTCHA proof for optional plan claims and rare model-request security challenges. Solver failures are surfaced instead of silently reusing a browser proof. |
-| `backends[].type`            | —                                    | required                 | Registered backend type (`abliteration`, `anyrouter`, `apodex`, `opendesign`, `venice`, `opencode`, `opencode-zen`, `opencode-go`, `grok`, `workbuddy`, `codex`, `zcode`, `minimax-code`, `minimax-token-plan`, `mimo-token-plan`, `mistral`, `mistral-vibe`, `nous`, `openrouter`, `cloudflare`, `paperinstruments`, `zai`); at most one backend per type. |
+| `backends[].type`            | —                                    | required                 | Registered backend type (`abliteration`, `anyrouter`, `apodex`, `deepseek`, `opendesign`, `venice`, `opencode`, `opencode-zen`, `opencode-go`, `grok`, `workbuddy`, `codex`, `zcode`, `minimax-code`, `minimax-token-plan`, `mimo-token-plan`, `mistral`, `mistral-vibe`, `nous`, `openrouter`, `cloudflare`, `paperinstruments`, `zai`); at most one backend per type. |
 | `backends[].base_url`        | —                                    | per-provider default     | Override the upstream endpoint; required for `cloudflare` (account-scoped URL). |
 | `backends[].api_key_env`     | —                                    | —                        | Name of an environment variable holding an ordinary upstream key. Account-backed backends (`grok`, `workbuddy`, `codex`, `zcode`, `minimax-code`) use their web sign-in sessions instead. |
 | `backends[].api_key`         | —                                    | —                        | Literal ordinary upstream key. Account-backed backends use their web sign-in sessions instead. |

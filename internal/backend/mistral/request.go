@@ -53,6 +53,12 @@ func normalizeRequest(body []byte) ([]byte, error) {
 				message["role"] = "system"
 				changed = true
 			}
+			// Mistral rejects unknown message fields; translated history
+			// carries other providers' reasoning as reasoning_content.
+			if _, ok := message["reasoning_content"]; ok {
+				delete(message, "reasoning_content")
+				changed = true
+			}
 			modified, err := normalizeToolIDs(message, seen)
 			if err != nil {
 				return nil, err

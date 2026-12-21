@@ -94,6 +94,9 @@ type openAIMessage struct {
 	Content    any              `json:"content,omitempty"`
 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
+	// ReasoningContent returns an assistant turn's reasoning, which thinking
+	// models such as DeepSeek require back in tool loops.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 type openAITool struct {

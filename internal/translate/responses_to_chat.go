@@ -72,6 +72,9 @@ func appendResponsesItemToChat(messages []openAIMessage, input []responsesInputI
 			return nil, fmt.Errorf("input item %d: %w", i, err)
 		}
 		if msg != nil {
+			if msg.Role == "assistant" {
+				msg.ReasoningContent = item.reasoning
+			}
 			messages = append(messages, *msg)
 		}
 		return messages, nil
@@ -86,14 +89,16 @@ func appendResponsesItemToChat(messages []openAIMessage, input []responsesInputI
 		call := openAIToolCall{ID: item.CallID, Type: "function"}
 		call.Function.Name = name
 		call.Function.Arguments = item.Arguments
-		// Only adjacent call items belong to this same call group. Never
-		// merge across a result, a message, or ignored history metadata.
-		if i > 0 && input[i-1].Type == "function_call" {
+		// Calls join the assistant turn directly before them: earlier calls of
+		// the same group, or the text they followed (one chat message with
+		// content and tool_calls). Never merge across a result, another
+		// role, or a replayed reasoning item, which starts a new turn.
+		if i > 0 && item.reasoning == "" && joinsAssistantTurn(input[i-1]) {
 			last := &messages[len(messages)-1]
 			last.ToolCalls = append(last.ToolCalls, call)
 			return messages, nil
 		}
-		return append(messages, openAIMessage{Role: "assistant", ToolCalls: []openAIToolCall{call}}), nil
+		return append(messages, openAIMessage{Role: "assistant", ToolCalls: []openAIToolCall{call}, ReasoningContent: item.reasoning}), nil
 	case "function_call_output":
 		output, err := openAIToolOutput(item.Output, true)
 		if err != nil {
@@ -107,6 +112,12 @@ func appendResponsesItemToChat(messages []openAIMessage, input []responsesInputI
 	default:
 		return nil, fmt.Errorf("input item %d: unsupported type %q", i, item.Type)
 	}
+}
+
+// joinsAssistantTurn reports whether a function_call following prev belongs
+// to the chat message prev produced.
+func joinsAssistantTurn(prev responsesInputItem) bool {
+	return prev.Type == "function_call" || prev.Type == "message" && prev.Role == "assistant"
 }
 
 // responsesToolsToChat converts function tools to chat tools, keeping strict.

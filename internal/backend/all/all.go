@@ -10,6 +10,7 @@ import (
 	_ "github.com/denysvitali/llm-proxy/internal/backend/apodex"
 	_ "github.com/denysvitali/llm-proxy/internal/backend/cloudflare"
 	_ "github.com/denysvitali/llm-proxy/internal/backend/codex"
+	_ "github.com/denysvitali/llm-proxy/internal/backend/deepseek"
 	_ "github.com/denysvitali/llm-proxy/internal/backend/grok"
 	_ "github.com/denysvitali/llm-proxy/internal/backend/mimotokenplan"
 	_ "github.com/denysvitali/llm-proxy/internal/backend/minimaxcode"

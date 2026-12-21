@@ -84,6 +84,10 @@ func TestNormalizeRequest(t *testing.T) {
 	if err != nil || string(unchanged) != native {
 		t.Fatalf("valid native history changed: %s %v", unchanged, err)
 	}
+	stripped, err := normalizeRequest([]byte(`{"messages":[{"role":"assistant","content":"a","reasoning_content":"r"}]}`))
+	if err != nil || strings.Contains(string(stripped), "reasoning_content") {
+		t.Fatalf("reasoning_content must not reach Mistral: %s %v", stripped, err)
+	}
 	preferred, err := normalizeRequest([]byte(`{"max_tokens":7,"max_completion_tokens":8,"seed":9,"random_seed":10}`))
 	if err != nil || string(preferred) != `{"max_tokens":7,"random_seed":10}` {
 		t.Fatalf("native fields must take precedence: %s %v", preferred, err)

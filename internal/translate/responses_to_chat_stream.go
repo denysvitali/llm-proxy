@@ -210,7 +210,12 @@ func (s *responsesItemStream) itemPayload(item *streamedResponseItem, done bool)
 	case "reasoning":
 		payload := map[string]any{"type": "reasoning", "id": item.id, "summary": []any{}}
 		if done {
-			payload["content"] = []any{s.partPayload(item, item.text.String())}
+			// Codex replays a reasoning item's summary but never its
+			// reasoning_text content, so the text rides in both; chat
+			// backends need it back as reasoning_content in tool loops.
+			text := item.text.String()
+			payload["content"] = []any{s.partPayload(item, text)}
+			payload["summary"] = []any{map[string]any{"type": "summary_text", "text": text}}
 		}
 		return payload
 	default:

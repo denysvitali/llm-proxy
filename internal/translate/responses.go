@@ -94,24 +94,41 @@ func (r *responsesRequest) inputItems() ([]responsesInputItem, error) {
 		return nil, err
 	}
 	items := make([]responsesInputItem, 0, len(rawItems))
+	var reasoning strings.Builder
 	for i, raw := range rawItems {
 		// Codex replays its earlier reasoning items (summary plus opaque
-		// encrypted_content) in history. Neither chat nor Messages can carry
-		// that provider state back, so the items are dropped, as the
-		// encrypted content would be meaningless to another backend.
+		// encrypted_content) in history. They are not items on the chat or
+		// Messages wires: their plain text rides on the next item, so chat
+		// can return it as reasoning_content, and encrypted_content is
+		// dropped as meaningless to another backend.
 		var header struct {
-			Type string `json:"type"`
+			Type    string                   `json:"type"`
+			Summary []responsesOutputContent `json:"summary"`
+			Content []responsesOutputContent `json:"content"`
 		}
 		if json.Unmarshal(raw, &header) == nil && header.Type == "reasoning" {
+			reasoning.WriteString(replayedReasoning(header.Summary, header.Content))
 			continue
 		}
 		item, err := decodeResponsesInputItem(raw)
 		if err != nil {
 			return nil, fmt.Errorf("input item %d: %w", i, err)
 		}
+		item.reasoning = reasoning.String()
+		reasoning.Reset()
 		items = append(items, item)
 	}
 	return items, nil
+}
+
+// replayedReasoning is the plain text of one replayed reasoning item. The
+// proxy emits the same text as both content and summary on streamed items
+// (Codex replays only the summary), so content wins rather than doubling.
+func replayedReasoning(summary, content []responsesOutputContent) string {
+	if text := reasoningText(nil, content); text != "" {
+		return text
+	}
+	return reasoningText(summary, nil)
 }
 
 // isPromptRole reports whether a message carries system or developer instructions.
@@ -139,6 +156,8 @@ type responsesInputItem struct {
 	Arguments string          `json:"arguments,omitempty"`
 	Input     string          `json:"input,omitempty"`
 	Output    json.RawMessage `json:"output,omitempty"`
+	// reasoning is the text of reasoning items replayed just before this one.
+	reasoning string
 }
 
 type responsesInputContent struct {
