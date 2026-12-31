@@ -368,9 +368,7 @@ identity, so client identifiers never reach the plan gateway.
 The browser verification UI remains available only for the optional legacy plan
 claim endpoint; it is not part of model authentication.
 `GET /api/zcode/offers` lists available offers, merging the billing preview with
-the marketing feed where the official app finds campaign offers. Campaigns carry
-no structured grant, so they are claimed manually and never by auto-claim.
-`POST /api/zcode/claim`
+the marketing feed where the official app finds campaign offers. `POST /api/zcode/claim`
 accepts a JSON body with `plan_id` and sends one upstream claim attempt.
 Cached browser proofs are consumed before that attempt, including attempts
 that fail: a second claim requires a fresh verification. The shared Valkey
@@ -425,6 +423,12 @@ backend is enabled. It checks at startup and hourly using a fresh billing
 preview, then the existing authenticated claim flow and a fresh CAPTCHA proof.
 Set `zcode_auto_claim: false` or `LLM_PROXY_ZCODE_AUTO_CLAIM=false` to opt out.
 Signed-out accounts and checks before 11:00 UTC do not send claim requests.
+Without a CAPTCHA solver, saving a browser verification at `/login/zcode`
+triggers a check right away and repeats it while the proof is fresh.
+
+Two kinds of offer are eligible: the daily offer below, and otherwise the
+highest-priority campaign with a claim button in the marketing feed. Campaigns
+carry no structured grant, so none is checked.
 
 The [announced daily offer](https://x.com/zcode_ai/status/2114762939421139426)
 grants 300M GLM-5.3-Flash tokens, with claims opening at 11:00 UTC and usage

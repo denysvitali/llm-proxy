@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,15 +31,12 @@ func (m *Manager) Offers(ctx context.Context) ([]PreviewPlan, error) {
 	wg.Go(func() { campaigns, campaignErr = m.campaignOffers(ctx) })
 	wg.Wait()
 
-	// Preview entries come first: for a plan in both, they know the grants.
-	seen := make(map[string]bool)
-	offers := make([]PreviewPlan, 0, len(plans)+len(campaigns))
-	for _, list := range [][]PreviewPlan{plans, campaigns} {
-		for _, plan := range list {
-			if !seen[plan.PlanID] {
-				seen[plan.PlanID] = true
-				offers = append(offers, plan)
-			}
+	// Preview entries win over a campaign for the same plan: they know the
+	// grants. Duplicates within the preview stay, as auto-claim refuses them.
+	offers := append(make([]PreviewPlan, 0, len(plans)+len(campaigns)), plans...)
+	for _, campaign := range campaigns {
+		if !slices.ContainsFunc(offers, func(o PreviewPlan) bool { return o.PlanID == campaign.PlanID }) {
+			offers = append(offers, campaign)
 		}
 	}
 	if len(offers) == 0 {
@@ -168,7 +166,7 @@ func (d marketingDelivery) offers() []PreviewPlan {
 				continue
 			}
 			offer := PreviewPlan{
-				PlanID: planID, Priority: d.Priority,
+				PlanID: planID, Priority: d.Priority, campaign: true,
 				Name: popup.Title.plain(), Description: popup.Description.plain(),
 			}
 			if offer.Name == "" {

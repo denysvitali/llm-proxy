@@ -130,7 +130,19 @@ func TestDailyFreeOfferKeepsEntitlementMetadataTogether(t *testing.T) {
 	}
 }
 
+// autoClaimTestManager serves handler with an empty campaign feed.
 func autoClaimTestManager(t *testing.T, handler http.HandlerFunc) *Manager {
+	t.Helper()
+	return offersTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/marketing/touch" {
+			_, _ = io.WriteString(w, `{"code":0}`)
+			return
+		}
+		handler(w, r)
+	})
+}
+
+func offersTestManager(t *testing.T, handler http.HandlerFunc) *Manager {
 	t.Helper()
 	upstream := httptest.NewServer(handler)
 	t.Cleanup(upstream.Close)

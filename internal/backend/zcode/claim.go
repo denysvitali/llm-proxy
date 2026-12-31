@@ -55,6 +55,9 @@ type PreviewPlan struct {
 	GrantUnits         int64                `json:"grant_units,omitempty"`
 	UnitType           string               `json:"unit_type,omitempty"`
 	Period             string               `json:"period,omitempty"`
+
+	// campaign marks an offer from the marketing feed, which has no grants.
+	campaign bool
 }
 
 // ClaimPlan claims a plan advertised by ZCode's billing preview endpoint.

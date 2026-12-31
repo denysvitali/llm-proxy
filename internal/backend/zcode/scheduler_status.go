@@ -67,7 +67,7 @@ func (m *Manager) noteSchedulerResult(outcome, reason string) {
 //	marker_failed         marker cannot be checked or created -> failed
 //	preview_failed        billing preview request failed      -> failed
 //	ambiguous_offer       more than one daily free offer      -> unavailable
-//	no_eligible_offer     no daily free offer                 -> unavailable
+//	no_eligible_offer     no daily free offer or campaign     -> unavailable
 //	claim preparation (captcha_preparation_failed, claim_preparation_failed,
 //	  account_changed), then the marker is reserved and the claim POSTed
 //	  (claim_request_failed, claim_response_failed, claim_response_invalid)

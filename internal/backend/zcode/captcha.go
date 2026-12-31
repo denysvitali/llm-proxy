@@ -117,6 +117,10 @@ func (m *Manager) SetCaptchaVerifyParamContext(ctx context.Context, param string
 			return fmt.Errorf("save ZCode CAPTCHA verification parameter: %w", err)
 		}
 	}
+	select {
+	case m.proofSaved <- struct{}{}:
+	default: // A wake-up is already pending.
+	}
 	return nil
 }
 

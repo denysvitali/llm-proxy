@@ -60,7 +60,7 @@ export default function ZcodeOffers() {
       {!expanded && <Button variant="light" size="xs" mih={44} onClick={() => setExpanded(true)}>View available offers</Button>}
     </Group>
     {expanded && <>
-      <Text size="sm" c="dimmed">Review an offer, then claim it explicitly. If verification is required, complete it in the verification tab and return promptly: the saved proof expires after 40 seconds.</Text>
+      <Text size="sm" c="dimmed">Review an offer, then claim it explicitly. If verification is required, complete it in the verification tab and return promptly: the saved proof expires after 40 seconds. With automatic claiming on, a listed campaign offer is claimed as soon as you verify.</Text>
       <Anchor href="/login/zcode" target="_blank" rel="noopener noreferrer" size="sm">Sign in or complete human verification (opens a new tab)</Anchor>
       <Button variant="light" size="xs" mih={44} loading={reviewing} disabled={pending || offers.isFetching || reviewing} onClick={() => void reviewStatus()} style={{ alignSelf: 'flex-start', maxWidth: '100%', height: 'auto', minHeight: 44 }} styles={{ label: { whiteSpace: 'normal' } }}>Refresh offers and quota</Button>
       {offers.isPending && <Text size="sm" role="status">Loading offers…</Text>}

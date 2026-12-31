@@ -115,6 +115,8 @@ type Manager struct {
 	captchaMu        sync.Mutex
 	captcha          CaptchaStore
 	marketingSeq     atomic.Uint64
+	// proofSaved wakes the auto-claim scheduler while a browser proof is fresh.
+	proofSaved chan struct{}
 }
 
 func NewManager(path string) *Manager {
@@ -136,6 +138,7 @@ func NewManagerWithCaptchaStore(path string, captcha CaptchaStore) *Manager {
 		captcha = nil
 	}
 	return &Manager{
+		proofSaved:       make(chan struct{}, 1),
 		Store:            &Store{Path: path},
 		Issuer:           Issuer,
 		HTTPClient:       &http.Client{Timeout: 30 * time.Second},

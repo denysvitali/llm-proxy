@@ -20,8 +20,13 @@ var errAutoClaimUnavailable = errors.New("ZCode daily free offer unavailable")
 
 const autoClaimInterval = time.Hour
 
-// RunAutoClaim checks at startup and hourly. Only the advertised daily free
-// GLM-5.3-Flash offer is eligible; manual claims remain available for other plans.
+// autoClaimProofRetry spaces the checks made while a browser proof is fresh,
+// so verifying moments before an offer opens still claims it.
+var autoClaimProofRetry = 10 * time.Second
+
+// RunAutoClaim checks at startup, hourly, and whenever a browser proof is
+// saved. See selectAutoClaim for the eligible offers; manual claims remain
+// available for other plans.
 func (m *Manager) RunAutoClaim(ctx context.Context, log *logrus.Logger) {
 	m.runAutoClaim(ctx, log, autoClaimInterval, time.Now)
 }
@@ -33,7 +38,7 @@ func (m *Manager) runAutoClaim(ctx context.Context, log *logrus.Logger, interval
 	if interval <= 0 {
 		interval = autoClaimInterval
 	}
-	check := func() {
+	check := func() (reason string) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -45,7 +50,7 @@ func (m *Manager) runAutoClaim(ctx context.Context, log *logrus.Logger, interval
 			// The scheduler is shutting down; this is not a claim result.
 			return
 		}
-		reason := schedulerReason(err)
+		reason = schedulerReason(err)
 		m.noteSchedulerResult(outcome.String(), reason)
 		fields := logrus.Fields{"outcome": outcome.String(), "reason": reason}
 		// Never log upstream errors, plan text, JWTs, CAPTCHA proofs or account IDs.
@@ -54,16 +59,29 @@ func (m *Manager) runAutoClaim(ctx context.Context, log *logrus.Logger, interval
 		} else {
 			log.WithFields(fields).Info("ZCode automatic claim completed")
 		}
+		return reason
+	}
+	select {
+	case <-m.proofSaved: // The startup check already covers this proof.
+	default:
 	}
 	check()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var proofUntil time.Time
+	var retry <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			check()
+		case <-m.proofSaved:
+			proofUntil = time.Now().Add(captchaTTL)
+		case <-retry:
+		}
+		retry = nil
+		if check() == reasonNoEligibleOffer.String() && time.Now().Add(autoClaimProofRetry).Before(proofUntil) {
+			retry = time.After(autoClaimProofRetry)
 		}
 	}
 }
@@ -94,22 +112,13 @@ func (m *Manager) autoClaim(ctx context.Context, now time.Time) error {
 	case autoClaimMarkerUnknown:
 		return schedulerError(reasonMarkerFailed, err)
 	}
-	plans, err := m.PreviewPlans(ctx)
+	plans, err := m.Offers(ctx)
 	if err != nil {
 		return schedulerError(reasonPreviewFailed, err)
 	}
-	var selected *PreviewPlan
-	for i := range plans {
-		if dailyFreeOffer(plans[i], now) {
-			// An ambiguous preview is not permission to make multiple mutations.
-			if selected != nil {
-				return schedulerError(reasonAmbiguousOffer, errAutoClaimUnavailable)
-			}
-			selected = &plans[i]
-		}
-	}
-	if selected == nil {
-		return schedulerError(reasonNoEligibleOffer, errAutoClaimUnavailable)
+	selected, err := selectAutoClaim(plans, now)
+	if err != nil {
+		return err
 	}
 	outcome, err := m.claimPlan(ctx, selected.PlanID, token, func() error {
 		if err := ctx.Err(); err != nil {
@@ -131,6 +140,33 @@ func (m *Manager) autoClaim(ctx context.Context, now time.Time) error {
 		return claimRejectedError(outcome.FailureKind, errors.New("ZCode automatic claim rejected"))
 	}
 	return nil
+}
+
+// selectAutoClaim picks the one offer worth the day's attempt: the daily free
+// grant, else the highest-priority campaign. Campaigns carry no
+// grant to check, but claiming one never involves a payment.
+func selectAutoClaim(plans []PreviewPlan, now time.Time) (*PreviewPlan, error) {
+	var daily, campaign *PreviewPlan
+	for i := range plans {
+		plan := &plans[i]
+		if dailyFreeOffer(*plan, now) {
+			// An ambiguous preview is not permission to make multiple mutations.
+			if daily != nil {
+				return nil, schedulerError(reasonAmbiguousOffer, errAutoClaimUnavailable)
+			}
+			daily = plan
+		}
+		if plan.campaign && (campaign == nil || plan.Priority > campaign.Priority) {
+			campaign = plan
+		}
+	}
+	if daily != nil {
+		return daily, nil
+	}
+	if campaign != nil {
+		return campaign, nil
+	}
+	return nil, schedulerError(reasonNoEligibleOffer, errAutoClaimUnavailable)
 }
 
 // The announcement opens claims at 11:00 UTC independently of the later usage
