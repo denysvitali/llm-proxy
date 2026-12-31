@@ -367,7 +367,11 @@ their own account and session identifiers) is rewritten to the ZCode device
 identity, so client identifiers never reach the plan gateway.
 The browser verification UI remains available only for the optional legacy plan
 claim endpoint; it is not part of model authentication.
-`GET /api/zcode/offers` lists available offers; `POST /api/zcode/claim`
+`GET /api/zcode/offers` lists available offers, merging the billing preview with
+the marketing feed where the official app finds campaign offers. Campaigns carry
+no structured grant, so they are claimed manually and never by auto-claim.
+Account requests identify as the current ZCode release, while model requests keep
+the release whose system prompt the proxy reproduces. `POST /api/zcode/claim`
 accepts a JSON body with `plan_id` and sends one upstream claim attempt.
 Cached browser proofs are consumed before that attempt, including attempts
 that fail: a second claim requires a fresh verification. The shared Valkey
@@ -439,9 +443,7 @@ JWT account subject are skipped; use the dashboard's manual claim for those.
 Compatibility is not yet confirmed against a populated daily-offer preview.
 The existing reference account returned an empty offer list during verification.
 The gateway may also answer with a success code and no `data`; the proxy treats
-that as no listed offers. Current ZCode releases discover campaign offers through
-a separate marketing feed that the proxy does not read, so an offer visible in
-the app can be missing here.
+that as no listed offers.
 The extracted ZCode client's `getManualClaimPlanPreviews` confirms per-entitlement
 `entitlement_id`, `show_name`, `grant_units`, `unit_type`, and `period` fields,
 but does not establish this promotion's actual field values or expose preview

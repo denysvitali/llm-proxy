@@ -46,10 +46,10 @@ func TestPreviewDiagnosticsAreSanitized(t *testing.T) {
 			var logs bytes.Buffer
 			logger.SetOutput(&logs)
 			m := autoClaimTestManager(t, func(w http.ResponseWriter, r *http.Request) {
-				if got := r.URL.Query().Get("app_version"); got != "3.16.2" {
-					t.Errorf("app_version = %q, want official client 3.16.2", got)
+				if got := r.URL.Query().Get("app_version"); got != "4.2.3" {
+					t.Errorf("app_version = %q, want official client 4.2.3", got)
 				}
-				if r.Header.Get("X-ZCode-App-Version") != "3.16.2" || r.Header.Get("User-Agent") != "ZCode/3.16.2" {
+				if r.Header.Get("X-ZCode-App-Version") != "4.2.3" || r.Header.Get("User-Agent") != "ZCode/4.2.3" {
 					t.Error("request headers do not match current official version")
 				}
 				w.WriteHeader(tc.status)
@@ -70,7 +70,7 @@ func TestPreviewDiagnosticsAreSanitized(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := map[string]any{
-				"msg": "ZCode plan preview completed", "app_version": "3.16.2",
+				"msg": "ZCode plan preview completed", "app_version": "4.2.3",
 				"outcome": tc.outcome, "data_state": tc.data, "plans_state": tc.plans,
 				"http_status": float64(tc.status), "envelope_code": float64(tc.code),
 				"plan_count": float64(tc.count), "accepted_count": float64(tc.accepted), "invalid_id_count": float64(tc.invalid),

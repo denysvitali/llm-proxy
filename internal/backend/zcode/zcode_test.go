@@ -274,9 +274,9 @@ func TestSendPreservesErrorBodyLargerThanEnvelopePeek(t *testing.T) {
 func TestSendUsesOpenSourceClientHeaders(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for name, want := range map[string]string{
-			"X-ZCode-App-Version":  zcodeAppVersion,
+			"X-ZCode-App-Version":  zcodeModelVersion,
 			"X-ZCode-Agent":        "glm",
-			"User-Agent":           "ZCode/" + zcodeAppVersion,
+			"User-Agent":           "ZCode/" + zcodeModelVersion,
 			"HTTP-Referer":         "https://zcode.z.ai",
 			"X-Title":              "Z Code@electron",
 			"X-Platform":           runtime.GOOS + "-" + zcodeArch(),

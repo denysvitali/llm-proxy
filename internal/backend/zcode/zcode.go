@@ -31,11 +31,14 @@ const (
 	// anthropicVersion is required by the Anthropic Messages API.
 	anthropicVersion = "2023-06-01"
 
-	// zcodeAppVersion identifies the current open-source ZCode client build.
-	// Keep this in sync with ZCode's package.json because the plan gateway uses
-	// it for client capability and billing responses.
-	zcodeAppVersion = "3.16.2"
-	zcodeLanguage   = "en-US"
+	// zcodeAppVersion is the current official client release, sent on account
+	// requests (billing, offers, claims), which may be targeted by version.
+	zcodeAppVersion = "4.2.3"
+	// zcodeModelVersion is the release whose system prompt request.go
+	// reproduces. The gateway inspects that prompt, so bump this only together
+	// with the prompt text; 4.x restructured it.
+	zcodeModelVersion = "3.16.2"
+	zcodeLanguage     = "en-US"
 
 	// unusualActivityCooldown is how long model requests pause after the plan
 	// gateway reports code 3012 ("request has been blocked due to unusual
@@ -248,7 +251,7 @@ func (call *modelCall) build(ctx context.Context, captchaParam string) (*http.Re
 	h := httpReq.Header
 	h.Set("Authorization", bearerToken(call.token))
 	h.Set("Content-Type", "application/json")
-	setClientHeaders(h)
+	setClientHeaders(h, zcodeModelVersion)
 	h.Set("X-ZCode-Agent", "glm")
 	// The open-source client does not send X-Device-Mid on model requests;
 	// that header is reserved for billing and plan-claim endpoints.

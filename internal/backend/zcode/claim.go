@@ -172,7 +172,7 @@ func (m *Manager) claimRequest(ctx context.Context, token, planID, captcha strin
 	}
 	req.Header.Set("Authorization", bearerToken(token))
 	req.Header.Set("Content-Type", "application/json")
-	setClientHeaders(req.Header)
+	setClientHeaders(req.Header, zcodeAppVersion)
 	req.Header.Set("X-Device-Mid", m.DeviceMIDForToken(token))
 	req.Header.Set(aliyunCaptchaHeader, captcha)
 	req.Header.Set(aliyunCaptchaRegionHeader, aliyunCaptchaRegion)
@@ -243,7 +243,7 @@ func (m *Manager) previewRequest(ctx context.Context, token string) (*http.Reque
 	}
 	req.Header.Set("Authorization", bearerToken(token))
 	req.Header.Set("Accept", "application/json")
-	setClientHeaders(req.Header)
+	setClientHeaders(req.Header, zcodeAppVersion)
 	req.Header.Set("X-Device-Mid", m.DeviceMIDForToken(token))
 	return req, nil
 }

@@ -124,7 +124,7 @@ func (s *Server) zcodeOffers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "ZCode account management is unavailable"})
 		return
 	}
-	plans, err := s.accounts.ZCode.PreviewPlans(r.Context())
+	plans, err := s.accounts.ZCode.Offers(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return

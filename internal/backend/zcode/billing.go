@@ -203,7 +203,7 @@ func (m *Manager) newPlanBillingRequest(ctx context.Context, path, token string)
 	}
 	req.Header.Set("Authorization", bearerToken(token))
 	req.Header.Set("Accept", "application/json")
-	setClientHeaders(req.Header)
+	setClientHeaders(req.Header, zcodeAppVersion)
 	req.Header.Set("X-Device-Mid", m.DeviceMIDForToken(token))
 	return req, nil
 }

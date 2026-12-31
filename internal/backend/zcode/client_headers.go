@@ -54,9 +54,9 @@ func zcodeClientTimezone() string {
 
 // setClientHeaders applies the identity headers the open-source ZCode desktop
 // client sends on every plan-gateway request (model, billing, and claim).
-func setClientHeaders(h http.Header) {
-	h.Set("User-Agent", "ZCode/"+zcodeAppVersion)
-	h.Set("X-ZCode-App-Version", zcodeAppVersion)
+func setClientHeaders(h http.Header, version string) {
+	h.Set("User-Agent", "ZCode/"+version)
+	h.Set("X-ZCode-App-Version", version)
 	h.Set("X-Title", "Z Code@electron")
 	h.Set("HTTP-Referer", "https://zcode.z.ai")
 	h.Set("X-Platform", runtime.GOOS+"-"+zcodeArch())

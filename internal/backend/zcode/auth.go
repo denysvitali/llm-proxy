@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/denysvitali/llm-proxy/internal/backend/devicelogin"
@@ -113,6 +114,7 @@ type Manager struct {
 	mu               sync.Mutex
 	captchaMu        sync.Mutex
 	captcha          CaptchaStore
+	marketingSeq     atomic.Uint64
 }
 
 func NewManager(path string) *Manager {
