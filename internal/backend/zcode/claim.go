@@ -312,11 +312,11 @@ func decodePreviewResponse(status int, raw []byte, diagnostic logrus.Fields) ([]
 		}
 		return nil, fmt.Errorf("ZCode plan preview failed (code %v, HTTP %d): %s", envelope.Code, status, message)
 	}
-	// The official client rejects missing data rather than presenting a failed
-	// or malformed preview as an account with no available offers.
+	// The gateway can report success without any data; read that as no offers
+	// listed. The explicit zero code checked above already rules out failures,
+	// and data_state keeps the distinction visible in the diagnostic log.
 	if previewJSONState(envelope.Data) != "present" {
-		diagnostic["outcome"] = "missing_data"
-		return nil, fmt.Errorf("ZCode plan preview response missing data (HTTP %d)", status)
+		return nil, nil
 	}
 	if dataErr != nil {
 		return nil, fmt.Errorf("decode ZCode plan preview response (HTTP %d)", status)

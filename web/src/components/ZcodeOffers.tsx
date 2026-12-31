@@ -66,7 +66,7 @@ export default function ZcodeOffers() {
       {offers.isPending && <Text size="sm" role="status">Loading offers…</Text>}
       {offers.error && <Alert color="yellow" title="Offers unavailable">{offers.error.message}</Alert>}
       {review.kind === 'failed' && <Alert color="yellow" title="Status refresh incomplete">{review.message}</Alert>}
-      {offers.data?.plans.length === 0 && <Text size="sm" c="dimmed">No claimable offers are available for this account.</Text>}
+      {offers.data?.plans.length === 0 && <Text size="sm" c="dimmed">ZCode listed no claimable offers for this account. Campaign offers shown in the ZCode app may not appear here.</Text>}
       {offers.data?.plans.map((offer, index) => {
         const attempt = attempts[offer.plan_id]
         const complete = attempt?.kind === 'complete'

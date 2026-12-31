@@ -438,6 +438,10 @@ JWT account subject are skipped; use the dashboard's manual claim for those.
 
 Compatibility is not yet confirmed against a populated daily-offer preview.
 The existing reference account returned an empty offer list during verification.
+The gateway may also answer with a success code and no `data`; the proxy treats
+that as no listed offers. Current ZCode releases discover campaign offers through
+a separate marketing feed that the proxy does not read, so an offer visible in
+the app can be missing here.
 The extracted ZCode client's `getManualClaimPlanPreviews` confirms per-entitlement
 `entitlement_id`, `show_name`, `grant_units`, `unit_type`, and `period` fields,
 but does not establish this promotion's actual field values or expose preview

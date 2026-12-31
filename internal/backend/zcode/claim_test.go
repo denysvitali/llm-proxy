@@ -219,14 +219,13 @@ func TestPreviewPlansSurfacesGatewayRejection(t *testing.T) {
 	}
 }
 
-func TestPreviewPlansDistinguishesMissingDataFromEmptyOffers(t *testing.T) {
+func TestPreviewPlansTreatsSuccessWithoutOffersAsEmpty(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		body    string
-		wantErr bool
+		name string
+		body string
 	}{
-		{name: "missing data", body: `{"code":0}`, wantErr: true},
-		{name: "null data", body: `{"code":0,"data":null}`, wantErr: true},
+		{name: "missing data", body: `{"code":0}`},
+		{name: "null data", body: `{"code":0,"data":null}`},
 		{name: "missing plans", body: `{"code":0,"data":{}}`},
 		{name: "null plans", body: `{"code":0,"data":{"plans":null}}`},
 		{name: "empty plans", body: `{"code":0,"data":{"plans":[]}}`},
@@ -244,12 +243,6 @@ func TestPreviewPlansDistinguishesMissingDataFromEmptyOffers(t *testing.T) {
 				t.Fatal(err)
 			}
 			plans, err := manager.PreviewPlans(context.Background())
-			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "missing data") {
-					t.Fatalf("error = %v, want missing data rejection", err)
-				}
-				return
-			}
 			if err != nil || plans == nil || len(plans) != 0 {
 				t.Fatalf("plans = %v, err = %v, want non-nil empty plans", plans, err)
 			}

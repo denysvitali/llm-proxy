@@ -29,8 +29,9 @@ func TestPreviewDiagnosticsAreSanitized(t *testing.T) {
 		wantErr                                bool
 	}{
 		{"empty", `{"code":0,"data":{"plans":[]}}`, "ok", "present", "present", 200, 0, 0, 0, 0, false},
-		{"missing data", `{"code":0}`, "missing_data", "missing", "unknown", 200, 0, -1, 0, -1, true},
-		{"null data", `{"code":0,"data":null}`, "missing_data", "null", "missing", 200, 0, -1, 0, -1, true},
+		{"missing data", `{"code":0}`, "ok", "missing", "unknown", 200, 0, 0, 0, 0, false},
+		{"null data", `{"code":0,"data":null}`, "ok", "null", "missing", 200, 0, 0, 0, 0, false},
+		{"missing code", `{}`, "rejected", "missing", "unknown", 200, -1, -1, 0, -1, true},
 		{"missing plans", `{"code":0,"data":{}}`, "ok", "present", "missing", 200, 0, 0, 0, 0, false},
 		{"null plans", `{"code":0,"data":{"plans":null}}`, "ok", "present", "null", 200, 0, 0, 0, 0, false},
 		{"malformed JSON", `sensitive-payload`, "decode_error", "unknown", "unknown", 200, -1, -1, 0, -1, true},
