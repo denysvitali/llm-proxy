@@ -370,8 +370,7 @@ claim endpoint; it is not part of model authentication.
 `GET /api/zcode/offers` lists available offers, merging the billing preview with
 the marketing feed where the official app finds campaign offers. Campaigns carry
 no structured grant, so they are claimed manually and never by auto-claim.
-Account requests identify as the current ZCode release, while model requests keep
-the release whose system prompt the proxy reproduces. `POST /api/zcode/claim`
+`POST /api/zcode/claim`
 accepts a JSON body with `plan_id` and sends one upstream claim attempt.
 Cached browser proofs are consumed before that attempt, including attempts
 that fail: a second claim requires a fresh verification. The shared Valkey
@@ -387,9 +386,9 @@ snapshot for up to one minute.
 Client-supplied session correlation values are one-way derived into opaque
 proxy UUIDs before they are used in the ZCode headers or metadata, preserving
 affinity without forwarding the client's identifier. The inbound client system
-prompt is also replaced with a ZCode system envelope, including the runtime's
-ZCode-only tool and workflow names, so Claude Code's harness fingerprint is not
-included in the upstream request. The actual tool definitions and conversation
+prompt is also replaced with the ZCode client's own, and its environment, model
+and date notes are added as a system message after the first user turn, so Claude
+Code's harness fingerprint is not included in the upstream request. The actual tool definitions and conversation
 messages remain intact; unavailable ZCode-only names are prompt context rather
 than callable tools.
 
@@ -409,7 +408,7 @@ The backend forwards requests to
 `https://zcode.z.ai/api/v1/zcode-plan/anthropic/v1/messages`. Chat
 Completions and Responses requests are translated to Anthropic Messages
 before forwarding because ZCode's legacy `/chat/completions` plan route is no
-longer accepted. The current Start Plan catalog entries are `glm-5.3-flash`,
+longer accepted. The current Start Plan catalog entries are `glm-5.4`, `glm-5.3-flash`,
 `glm-5.2`, and `glm-5-turbo`. Use a qualified model such as
 `zcode/glm-5.2`, or add an explicit route for a shorter client-facing name.
 

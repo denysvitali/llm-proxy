@@ -274,9 +274,9 @@ func TestSendPreservesErrorBodyLargerThanEnvelopePeek(t *testing.T) {
 func TestSendUsesOpenSourceClientHeaders(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for name, want := range map[string]string{
-			"X-ZCode-App-Version":  zcodeModelVersion,
+			"X-ZCode-App-Version":  zcodeAppVersion,
 			"X-ZCode-Agent":        "glm",
-			"User-Agent":           "ZCode/" + zcodeModelVersion,
+			"User-Agent":           "ZCode/" + zcodeAppVersion,
 			"HTTP-Referer":         "https://zcode.z.ai",
 			"X-Title":              "Z Code@electron",
 			"X-Platform":           runtime.GOOS + "-" + zcodeArch(),
@@ -286,6 +286,8 @@ func TestSendUsesOpenSourceClientHeaders(t *testing.T) {
 			"X-Os-Category":        zcodeOSCategory(),
 			"X-Os-Version":         zcodeOSVersion,
 			"X-ZCode-Session-Type": "main",
+			"X-ZCode-Query-Source": "main_turn",
+			"Anthropic-Beta":       "mid-conversation-system-2026-04-07",
 		} {
 			if got := r.Header.Get(name); got != want {
 				t.Errorf("%s = %q, want %q", name, got, want)
@@ -729,7 +731,7 @@ func TestModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Models() error = %v", err)
 	}
-	want := []string{"glm-5.3-flash", "glm-5.2", "glm-5-turbo"}
+	want := []string{"glm-5.4", "glm-5.3-flash", "glm-5.2", "glm-5-turbo"}
 	if !reflect.DeepEqual(models, want) {
 		t.Errorf("Models() = %#v, want %#v", models, want)
 	}

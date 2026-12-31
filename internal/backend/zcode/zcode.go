@@ -31,14 +31,11 @@ const (
 	// anthropicVersion is required by the Anthropic Messages API.
 	anthropicVersion = "2023-06-01"
 
-	// zcodeAppVersion is the current official client release, sent on account
-	// requests (billing, offers, claims), which may be targeted by version.
+	// zcodeAppVersion is the official client release every request identifies
+	// as. The gateway inspects the system prompt that release sends, so update
+	// the prompt_*.txt files together with it.
 	zcodeAppVersion = "4.2.3"
-	// zcodeModelVersion is the release whose system prompt request.go
-	// reproduces. The gateway inspects that prompt, so bump this only together
-	// with the prompt text; 4.x restructured it.
-	zcodeModelVersion = "3.16.2"
-	zcodeLanguage     = "en-US"
+	zcodeLanguage   = "en-US"
 
 	// unusualActivityCooldown is how long model requests pause after the plan
 	// gateway reports code 3012 ("request has been blocked due to unusual
@@ -96,7 +93,7 @@ type captchaSolverConfig interface {
 
 // defaultModels are the models enabled for the Start Plan by the current
 // builtin provider catalog.
-var defaultModels = []string{"glm-5.3-flash", "glm-5.2", "glm-5-turbo"}
+var defaultModels = []string{"glm-5.4", "glm-5.3-flash", "glm-5.2", "glm-5-turbo"}
 
 // Client sends requests to the ZCode plan gateway using either a configured
 // JWT or, preferably, a TokenSource populated by the browser sign-in flow.
@@ -251,7 +248,7 @@ func (call *modelCall) build(ctx context.Context, captchaParam string) (*http.Re
 	h := httpReq.Header
 	h.Set("Authorization", bearerToken(call.token))
 	h.Set("Content-Type", "application/json")
-	setClientHeaders(h, zcodeModelVersion)
+	setClientHeaders(h)
 	h.Set("X-ZCode-Agent", "glm")
 	// The open-source client does not send X-Device-Mid on model requests;
 	// that header is reserved for billing and plan-claim endpoints.
@@ -261,6 +258,8 @@ func (call *modelCall) build(ctx context.Context, captchaParam string) (*http.Re
 	}
 	h.Set("Accept", accept)
 	h.Set("Anthropic-Version", anthropicVersion)
+	// Required by the session notes insertSessionContext adds.
+	h.Set("Anthropic-Beta", "mid-conversation-system-2026-04-07")
 	if captchaParam != "" {
 		h.Set(aliyunCaptchaHeader, captchaParam)
 		h.Set(aliyunCaptchaRegionHeader, aliyunCaptchaRegion)
@@ -274,6 +273,9 @@ func (call *modelCall) build(ctx context.Context, captchaParam string) (*http.Re
 	h.Set("X-Request-Id", randomUUID())
 	h.Set("X-ZCode-Trace-Id", randomUUID())
 	h.Set("X-ZCode-Session-Type", call.identity.SessionType)
+	if call.identity.SessionType == "main" {
+		h.Set("X-ZCode-Query-Source", "main_turn")
+	}
 	if call.identity.SessionID != "" {
 		h.Set("X-Session-Id", call.identity.SessionID)
 	}

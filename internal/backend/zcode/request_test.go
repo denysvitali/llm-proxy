@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTransformStartPlanRequestAddsGatewayIdentityAndCacheControl(t *testing.T) {
@@ -19,17 +20,17 @@ func TestTransformStartPlanRequestAddsGatewayIdentityAndCacheControl(t *testing.
 		t.Fatalf("system blocks = %#v, want 3 blocks", body["system"])
 	}
 	encodedSystem, _ := json.Marshal(system)
-	for _, want := range []string{"You are ZCode", "# Communicating with the user", "# Context management", "powered by the model named account:zai-start-plan/GLM-5.3-Flash"} {
-		if !strings.Contains(string(encodedSystem), want) {
-			t.Errorf("system blocks do not contain %q", want)
+	for i, want := range []string{"You are ZCode, an interactive agent", "\nYou are an agent working with the user", "\n\nWrite code that reads like the surrounding code"} {
+		block := system[i].(map[string]any)
+		if text, _ := block["text"].(string); !strings.HasPrefix(text, want) || strings.HasSuffix(text, "\n") {
+			t.Errorf("system block %d = %q, want prefix %q and no trailing newline", i, text, want)
+		}
+		if _, cached := block["cache_control"]; cached != (i > 0) {
+			t.Errorf("system block %d cached = %v", i, cached)
 		}
 	}
 	if strings.Contains(string(encodedSystem), "client system") {
 		t.Errorf("system blocks leak the inbound client prompt: %s", encodedSystem)
-	}
-	contextBlock := system[2].(map[string]any)
-	if contextText, _ := contextBlock["text"].(string); !strings.Contains(contextText, "- You are powered by the model named account:zai-start-plan/GLM-5.3-Flash.\n\n# Context management") {
-		t.Errorf("model line must occur at the end of the embedded Environment section, got %q", contextText)
 	}
 	if got := body["model"]; got != "GLM-5.3-Flash" {
 		t.Errorf("model = %v, want canonical GLM-5.3-Flash", got)
@@ -128,6 +129,7 @@ func TestTransformStartPlanRequestCanonicalizesAndPassesThroughModels(t *testing
 		want  string
 	}{
 		{name: "known lowercase", model: "glm-5.3-flash", want: "GLM-5.3-Flash"},
+		{name: "newest model", model: "glm-5.4", want: "GLM-5.4"},
 		{name: "known with whitespace", model: " glm-5.3-flash ", want: "GLM-5.3-Flash"},
 		{name: "already canonical", model: "GLM-5.3-Flash", want: "GLM-5.3-Flash"},
 		{name: "start plan legacy model", model: "glm-5.2", want: "GLM-5.2"},
@@ -147,14 +149,47 @@ func TestTransformStartPlanRequestCanonicalizesAndPassesThroughModels(t *testing
 	}
 }
 
-func TestTransformStartPlanRequestOmitsModelLineWithoutModel(t *testing.T) {
-	transformed := transformStartPlanRequest([]byte(`{"messages":[]}`), zcodeIdentity{DeviceMid: "device-mid", SessionID: "session-1"})
-	var body map[string]any
-	if err := json.Unmarshal(transformed, &body); err != nil {
-		t.Fatalf("decode transformed request: %v", err)
+func TestInsertSessionContext(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ name, messages, want string }{
+		{"single turn", `[{"role":"user"}]`, "user system"},
+		{"before the first reply", `[{"role":"user"},{"role":"assistant"},{"role":"user"}]`, "user system assistant user"},
+		{"after consecutive user messages", `[{"role":"user"},{"role":"user"},{"role":"assistant"}]`, "user user system assistant"},
+		{"after a leading system message", `[{"role":"system"},{"role":"user"}]`, "system user system"},
+		{"no user message", `[{"role":"assistant"}]`, "assistant"},
+		{"empty", `[]`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var messages []any
+			if err := json.Unmarshal([]byte(tc.messages), &messages); err != nil {
+				t.Fatal(err)
+			}
+			request := map[string]any{"messages": messages}
+			insertSessionContext(request, "GLM-5.4", now)
+			var roles []string
+			for _, raw := range request["messages"].([]any) {
+				message := raw.(map[string]any)
+				roles = append(roles, message["role"].(string))
+				content, inserted := message["content"].([]any)
+				if !inserted {
+					continue
+				}
+				text := content[0].(map[string]any)["text"].(string)
+				if !strings.HasPrefix(text, "# Environment\n") ||
+					!strings.HasSuffix(text, "\n\nYou are powered by the model named account:zai-start-plan/GLM-5.4.\n\nToday's date is 2026-12-31.") {
+					t.Errorf("session context = %q", text)
+				}
+			}
+			if got := strings.Join(roles, " "); got != tc.want {
+				t.Errorf("roles = %q, want %q", got, tc.want)
+			}
+		})
 	}
-	encodedSystem, _ := json.Marshal(body["system"])
-	if strings.Contains(string(encodedSystem), "powered by the model named") {
-		t.Errorf("model line present without a model: %s", encodedSystem)
+}
+
+func TestTransformStartPlanRequestOmitsModelLineWithoutModel(t *testing.T) {
+	transformed := transformStartPlanRequest([]byte(`{"messages":[{"role":"user","content":"hi"}]}`), zcodeIdentity{DeviceMid: "device-mid", SessionID: "session-1"})
+	if strings.Contains(string(transformed), "powered by the model named") {
+		t.Errorf("model line present without a model: %s", transformed)
 	}
 }
